@@ -21,6 +21,7 @@ from ...domain.configuration.models import (
     StylePresetConfig,
     migrate_legacy_review_config,
 )
+from ...domain.configuration.references import migrate_legacy_material_timeout
 from ...application.routing import ProviderRouter
 from .atomic import write_json_atomically, write_text_atomically
 from .config_recovery import is_reseeded_defaults, remove_reseeded_defaults
@@ -396,7 +397,7 @@ class WorkspaceConfigStore:
             legacy._import_legacy_platforms(document)
             providers = transaction["platforms"]["payload"]["providers"]
 
-            saved = transaction["settings"]["payload"]["settings"]
+            saved = migrate_legacy_material_timeout(transaction["settings"]["payload"]["settings"])
             restored = workspace_config(
                 DrawpicConfig.model_validate(migrate_legacy_review_config(document)).model_dump(mode="json")
             )

@@ -180,7 +180,7 @@ async def quick_draw(ctx, prompt, saved_request_id, reference_id=""):
 
 聊天工具的 `auto` 只读取宿主随本次调用传入的原始消息段，可提取文本、语音转写和提及对象。仅有模型填写的 `user_request`、宿主处理后的展示文本或图片描述时，会按 `off` 继续绘图，并清除本次自我选图 ID 和 tag。未填或填错模式也按 `off` 处理。明确的 `required` 可直接使用自我图库。
 
-聊天工具的素材取材独立读取请求文本。插件优先使用本轮消息，宿主未传消息时可使用调用方提供的 `user_request`。显式指定 `chat` 或 `web` 仍须有原话；未提供可用文本时不继承全局自动取材来源。
+聊天工具优先使用本轮消息。宿主未传消息时，显式取材可用简短的 `user_request` 或绘图描述。聊天工具也可提供明确的 `web_reference_subject` 直接搜索。联动 API 的参考选项保持本节定义。
 
 外部联动 API 根据调用方的 `reference_options` 判断**画面是否包含机器人自身**。支持以下三个小写字符串：
 
@@ -242,7 +242,7 @@ async def draw_bot(ctx, saved_request_id):
 
 触发关键词只在宿主的 planner 请求 Hook 中追加固定提醒，不启动另一套规划流程，不在消息接收 Hook 中检查或唤醒回复，也不会直接调用绘图工具。提醒位于本轮提示尾部，保留原系统提示词和历史消息前缀；关键词、用户原话和时间不会动态写入提醒，避免无谓破坏 LLM 缓存。
 
-最多处理 3 个素材需求。每个任务只读取一次当前聊天最近 24 小时的消息，最多 `chat_material_search_limit` 条（默认 50，可设 1～200），各需求共享最多 6 张聊天候选图。每次网络查询最多 3 个网页和 6 张候选图。单个任务最多核对 12 张次候选图，单次视觉识别默认限时 60 秒，每张最多尝试 3 次（含首次）。管理员可在「素材来源」调整这两个值。素材准备单独限时 90 秒，达到时限会中止正在进行的尝试。达不到目标或预算耗尽时提示补图。
+最多处理 3 个素材需求。每个任务只读取一次当前聊天最近 24 小时的消息，最多 `chat_material_search_limit` 条（默认 50，可设 1～200），各需求共享最多 6 张聊天候选图。每次网络查询最多处理 3 个网页，最多尝试下载 12 张，保留至多 6 张候选图。单个任务最多核对 12 张次候选图，单次视觉识别默认限时 60 秒，可设 30～300 秒。每张默认最多尝试 3 次（含首次）。素材准备单独限时，默认 90 秒，可在「素材来源」设为 30～600 秒。搜索、下载及识别重试均计入总时限。达不到目标或预算耗尽时提示补图。
 
 ```python
 async def draw_group(ctx, real_stream_id, saved_request_id):
@@ -719,7 +719,7 @@ async def resume_drawing(ctx, saved, wait_seconds=120):
 | `REFERENCE_RECOGNITION_FAILED` | 分类/视觉识别失败或返回不合法，任务不继续猜测 |
 | `MATERIAL_MISSING` | 没有满足特定主体/用途的真实参考，请补图 |
 | `CHAT_MATERIAL_UNAVAILABLE` / `WEB_MATERIAL_UNAVAILABLE` | 来源服务、读取或下载出错；不会伪装成空结果 |
-| `MATERIAL_BUDGET_EXCEEDED` / `MATERIAL_PREPARATION_TIMEOUT` | 识别预算或 90 秒准备时间用尽，请直接补充素材 |
+| `MATERIAL_BUDGET_EXCEEDED` / `MATERIAL_PREPARATION_TIMEOUT` | 识别预算或配置的素材准备时间用尽，请直接补充素材 |
 | `MULTI_REFERENCE_CONFIRMATION_REQUIRED` | 由管理员在工作台 dialog 核实多图配置 |
 | `REFERENCE_LIMIT_EXCEEDED` / `MATERIAL_LIMIT_EXCEEDED` | 图数或体积超限；减少输入 |
 | `SOURCE_IMAGE_REQUIRED` / `TASK_MODE_CONFLICT` | 缺少真实图或新参考请求与显式模式冲突 |

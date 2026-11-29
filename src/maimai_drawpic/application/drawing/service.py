@@ -384,7 +384,7 @@ class DrawService(
         self.track_background_task(background_task, task_record.task_id, on_task_unsuccessful)
         if notify_start:
             self.ctx.logger.info(
-                "绘图任务已提交: task_id=%s task_type=%s primary_provider=%s primary_model=%s fallback_model=%s stream_id=%s user_id=%s group_id=%s platform=%s source_image_count=%s",
+                "绘图任务已提交: task_id=%s task_type=%s primary_provider=%s primary_model=%s fallback_model=%s stream_id=%s user_id=%s group_id=%s platform=%s provided_source_image_count=%s reference_preparation=%s",
                 task_record.task_id,
                 task_type,
                 primary_attempt.provider_name,
@@ -395,13 +395,14 @@ class DrawService(
                 group_id,
                 platform_name,
                 len(normalized_source_images),
+                reference_preparation is not None,
             )
-        message_action = "编辑图片" if is_image_edit else "生成图片"
+        stage = "正在准备绘图输入" if reference_preparation is not None else "等待后台执行"
         payload = {
             "success": True,
             "message": (
-                f"已开始后台{message_action}，task_id={task_record.task_id}。"
-                "这是异步任务。当前不要立刻反复调用 draw_status；请根据对话上下文自然回复用户任务已开始，"
+                f"绘图任务已受理，task_id={task_record.task_id}，{stage}。"
+                "可告知用户任务已受理。收到最终结果前请勿承诺完成时间。"
                 f"至少等待 {self.STATUS_RECHECK_INTERVAL_SECONDS} 秒后再查询状态。"
             ),
             "provider": primary_attempt.provider_name,

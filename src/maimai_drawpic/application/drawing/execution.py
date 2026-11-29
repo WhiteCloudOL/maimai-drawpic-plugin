@@ -99,11 +99,17 @@ class ImageExecutionMixin:
         try:
             if reference_preparation is not None:
                 await update_task_owned(self.task_store, task_id, status="running", message="正在准备参考图片与预设")
+                preparation_timeout = reference_preparation.config.general.references.material_preparation_timeout_seconds
+                deadline = asyncio.timeout(preparation_timeout)
                 try:
-                    async with asyncio.timeout(90):
+                    async with deadline:
                         prepared = await reference_preparation.prepare(task_id)
                 except TimeoutError:
-                    raise TaskRequestError("MATERIAL_PREPARATION_TIMEOUT", "参考素材准备超过 90 秒，请直接提供素材后重试") from None
+                    if not deadline.expired():
+                        raise
+                    raise TaskRequestError(
+                        "MATERIAL_PREPARATION_TIMEOUT", f"参考素材准备超过 {preparation_timeout} 秒，请直接提供素材后重试",
+                    ) from None
                 prompt = prepared.prompt
                 style_negative_prompt_template = prepared.negative_template
                 normalized_source_images, normalized_source_urls = prepared.images, prepared.urls

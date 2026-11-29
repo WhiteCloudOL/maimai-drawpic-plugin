@@ -1,14 +1,36 @@
 """用户显式开启的自我参考与素材来源设置。"""
 
+from collections.abc import Mapping
 from maibot_sdk import Field, PluginConfigBase
 from pydantic import field_validator
-from typing import List, Literal
+from typing import Any, List, Literal
 
 from .styles import ReferenceBindingsSchema
 
 
 DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS = 60
+MIN_MATERIAL_VISION_TIMEOUT_SECONDS = 30
 DEFAULT_MATERIAL_VISION_ATTEMPTS = 3
+
+
+def migrate_legacy_material_timeout(settings: Mapping[str, Any]) -> Mapping[str, Any]:
+    """将已保存的旧版短超时迁移到新的最小值，不修改原配置。"""
+    general = settings.get("general")
+    if not isinstance(general, Mapping):
+        return settings
+    references = general.get("references")
+    if not isinstance(references, Mapping):
+        return settings
+    seconds = references.get("material_vision_timeout_seconds")
+    if not isinstance(seconds, int) or not 5 <= seconds < MIN_MATERIAL_VISION_TIMEOUT_SECONDS:
+        return settings
+    return {
+        **settings,
+        "general": {
+            **general,
+            "references": {**references, "material_vision_timeout_seconds": MIN_MATERIAL_VISION_TIMEOUT_SECONDS},
+        },
+    }
 
 
 DEFAULT_SELF_REFERENCE_PROMPT = (
@@ -38,14 +60,19 @@ class ReferenceConfig(PluginConfigBase):
     multi_reference_confirmed: bool = Field(default=False, description="已通过对话框确认当前配置与多图合用方式；切换模型仍需自行核实", json_schema_extra={"label": "已确认多图参考"})
     material_model: str = Field(default="vlm", min_length=1, max_length=206, description="vlm 或 task:planner/task:replyer/task:vlm 使用宿主任务；model:名称严格指定具体模型", json_schema_extra={"label": "识别模型", "hint": "建议选择快速多模态模型。可跟随 planner、replyer、vlm，或填写 MaiBot 中已配置的模型名称。"})
     material_vision_timeout_seconds: int = Field(
-        default=DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS, ge=5, le=60, strict=True,
+        default=DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS, ge=MIN_MATERIAL_VISION_TIMEOUT_SECONDS, le=300, strict=True,
         description="候选图单次视觉识别的最长等待时间",
-        json_schema_extra={"label": "视觉识别超时（秒）", "hint": "默认 60 秒，可设 5～60 秒。每次素材准备总计最多 90 秒。"},
+        json_schema_extra={"label": "视觉识别超时（秒）", "hint": "默认 60 秒，可设 30～300 秒。单次识别受素材准备剩余时间限制。"},
     )
     material_vision_attempts: int = Field(
         default=DEFAULT_MATERIAL_VISION_ATTEMPTS, ge=1, le=4, strict=True,
         description="每张候选图视觉识别的总尝试次数，含首次",
         json_schema_extra={"label": "视觉识别尝试次数", "hint": "默认共 3 次，含首次，可设 1～4 次。识别结果不匹配时直接检查下一张。"},
+    )
+    material_preparation_timeout_seconds: int = Field(
+        default=90, ge=30, le=600, strict=True,
+        description="单个任务准备参考素材的总时限，包含下载和视觉识别重试",
+        json_schema_extra={"label": "素材准备总超时（秒）", "hint": "默认 90 秒，可设 30～600 秒。包含搜索、下载和识别，从准备参考素材时开始计时。"},
     )
     allow_chat_material_search: bool = Field(default=False, description="允许从当前真实聊天流的有限近期记录中查找素材", json_schema_extra={"label": "允许聊天记录取材", "hint": "仅在继续改图、重新生成等明确接续前图的任务中查找。"})
     chat_material_search_limit: int = Field(default=50, ge=1, le=200, strict=True, description="每次任务最多检查的近期聊天消息条数", json_schema_extra={"label": "聊天记录搜索上限（条）", "hint": "推荐 50 条，可设 1～200 条。仅查找当前聊天最近 24 小时内的消息，最多选取 6 张候选图。"})

@@ -96,7 +96,7 @@ def test_chat_search_uses_resolved_subject_without_original_or_second_text_model
         values = plugin.get_plugin_config_data()
         values["general"]["references"].update(
             allow_chat_material_search=True, allow_web_material_search=web_enabled, self_reference_enabled=True,
-            material_vision_timeout_seconds=35, material_vision_attempts=2,
+            material_vision_timeout_seconds=300, material_vision_attempts=2,
         )
         plugin.set_plugin_config(values)
         await plugin.on_load()
@@ -120,14 +120,15 @@ def test_chat_search_uses_resolved_subject_without_original_or_second_text_model
                 stream_id="actual-stream", user_id="A" * 32, group_id="B" * 32, platform="qq",
             )
             assert result["success"], result
+            assert "绘图任务已受理" in result["message"] and "正在准备绘图输入" in result["message"]
             await asyncio.gather(*tuple(service.background_tasks))
             assert plugin._task_store.get_task(result["task_id"]).status == "completed"
             assert generate.await_args.kwargs["source_image_bytes_list"] == ([candidate.raw] if expected else [])
             if expected:
-                web.assert_awaited_once_with("DeepSeek 娘", subject="DeepSeek 娘")
+                web.assert_awaited_once_with("DeepSeek 娘 参考图", subject="DeepSeek 娘")
                 llm.assert_awaited_once()
                 assert isinstance(llm.await_args.args[0], list)
-                assert llm.await_args.kwargs["rpc_timeout_ms"] == 35000
+                assert llm.await_args.kwargs["rpc_timeout_ms"] == 300000
             else:
                 web.assert_not_awaited()
                 llm.assert_not_awaited()
@@ -137,6 +138,58 @@ def test_chat_search_uses_resolved_subject_without_original_or_second_text_model
     public_options = module("domain.references").ReferenceOptions
     with pytest.raises(ValueError, match="web_reference_subject"):
         public_options.model_validate({"web_reference_subject": "DeepSeek 娘"})
+    asyncio.run(run())
+
+
+def test_material_preparation_timeout_uses_workspace_setting(make_plugin, monkeypatch):
+    from test_api_settings import provide_streams
+
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            snapshot = await plugin.workspace_bootstrap()
+            assert snapshot["settings"]["general"]["references"]["material_preparation_timeout_seconds"] == 90
+            snapshot["settings"]["general"]["references"].update(
+                allow_web_material_search=True, material_preparation_timeout_seconds=600,
+            )
+            snapshot["settings"]["general"]["failure_reason_enabled"] = False
+            saved = await plugin.workspace_settings_save(json.dumps(snapshot["settings"]), snapshot["revision"])
+            assert saved["saved"]
+            provide_streams(plugin, monkeypatch)
+            deadlines = []
+
+            def expire_preparation(seconds):
+                deadlines.append(seconds)
+                return asyncio.timeout(0)
+
+            async def search(*args, **kwargs):
+                await asyncio.Future()
+
+            execution = module("application.drawing.execution")
+            runtime_asyncio = SimpleNamespace(
+                timeout=expire_preparation, CancelledError=asyncio.CancelledError, to_thread=asyncio.to_thread,
+            )
+            monkeypatch.setattr(execution, "asyncio", runtime_asyncio)
+            monkeypatch.setattr(module("infrastructure.references.materials").MaterialSource, "web", search)
+            service = plugin._require_draw_service()
+            generate = AsyncMock()
+            monkeypatch.setattr(service, "_run_image_request_attempt", generate)
+            monkeypatch.setattr(plugin._require_stream_service(), "send_generated_images_with_fallback", AsyncMock(return_value=1))
+            result = await plugin.handle_draw(
+                "画甘雨", reference_options={"web_reference_subject": "甘雨"},
+                stream_id="actual-stream", user_id="A" * 32, group_id="B" * 32, platform="qq",
+            )
+            assert result["success"], result
+            await asyncio.gather(*tuple(service.background_tasks))
+            task = plugin._task_store.get_task(result["task_id"])
+            assert deadlines == [600]
+            assert task.error["code"] == "MATERIAL_PREPARATION_TIMEOUT"
+            assert "600 秒" in task.error["message"]
+            generate.assert_not_awaited()
+        finally:
+            await plugin.on_unload()
+
     asyncio.run(run())
 
 

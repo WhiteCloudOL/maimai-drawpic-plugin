@@ -562,6 +562,50 @@ def test_workspace_owns_drawing_settings_and_ignores_old_host_fields(make_plugin
     asyncio.run(run())
 
 
+def test_workspace_loads_legacy_short_vision_timeout_and_validates_new_saves(make_plugin):
+    async def run():
+        original = make_plugin()
+        await original.on_load()
+        await original.on_unload()
+        path = original.ctx.paths.data_dir / "workspace_settings.json"
+        stored = json.loads(path.read_text(encoding="utf-8"))
+        stored["settings"]["general"]["references"]["material_vision_timeout_seconds"] = 5
+        path.write_text(json.dumps(stored), encoding="utf-8")
+
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            bootstrap = await plugin.workspace_bootstrap()
+            settings = bootstrap["settings"]
+            references = settings["general"]["references"]
+            assert references["material_vision_timeout_seconds"] == 30
+            assert plugin.config.general.references.material_vision_timeout_seconds == 30
+            assert json.loads(path.read_text(encoding="utf-8")) == stored
+
+            for field, maximum in (
+                ("material_vision_timeout_seconds", 300),
+                ("material_preparation_timeout_seconds", 600),
+            ):
+                metadata = bootstrap["reference_fields"][field]
+                assert (metadata["min"], metadata["max"]) == (30, maximum)
+                valid = references[field]
+                for invalid in (29, maximum + 1):
+                    references[field] = invalid
+                    rejected = await plugin.workspace_settings_save(json.dumps(settings), bootstrap["revision"])
+                    assert not rejected.get("saved") and field in rejected["__workspace_error__"]
+                references[field] = valid
+
+            references["material_preparation_timeout_seconds"] = 30
+            saved = await plugin.workspace_settings_save(json.dumps(settings), bootstrap["revision"])
+            assert saved["saved"]
+            current = json.loads(path.read_text(encoding="utf-8"))["settings"]["general"]["references"]
+            assert current["material_vision_timeout_seconds"] == current["material_preparation_timeout_seconds"] == 30
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
 def test_workspace_settings_migration_preserves_toml_host_values(tmp_path):
     config_path = tmp_path / "config.toml"
     original = b'[plugin]\r\nconfig_version="2.34.0"\r\n[proxy]\r\nenabled=false\r\n[general]\r\ndefault_model="existing-model"\r\n[style]\r\ndefault_style=""\r\n'

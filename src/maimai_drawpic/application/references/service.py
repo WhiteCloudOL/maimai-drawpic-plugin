@@ -99,8 +99,9 @@ class ReferencePreparation:
             material_selected = False
             subject = self.options.web_reference_subject if isinstance(self.options, ChatReferenceOptions) else ""
             if subject and "web" in self.options.material_sources:
+                query = f"{subject} 参考图" if len(subject) <= 96 else subject
                 plan = MaterialNeeds(chat_followup=False, needs=[
-                    MaterialNeed(subject=subject, mention=subject, query=subject, role="identity", web_search=True),
+                    MaterialNeed(subject=subject, mention=subject, query=query, role="identity", web_search=True),
                 ])
                 if "chat" in self.options.material_sources:
                     chat_plan = await recognizer.needs(self.options.user_request, source_count=len(self.images))
@@ -156,6 +157,7 @@ class ReferencePreparation:
                         try:
                             self.ctx.logger.debug("开始搜索网络素材: task_id=%s", task_id)
                             candidates = await self.sources.web(need.query, subject=need.mention)
+                            self.ctx.logger.debug("网络素材下载完成: task_id=%s candidate_count=%s", task_id, len(candidates))
                         except TaskRequestError:
                             raise
                         except Exception as exc:

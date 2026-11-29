@@ -9,6 +9,7 @@ import shutil
 import tomlkit
 
 from ...domain.configuration.models import DrawpicConfig, migrate_legacy_review_config
+from ...domain.configuration.references import migrate_legacy_material_timeout
 from .atomic import write_json_atomically, write_text_atomically
 
 WORKSPACE_SECTIONS = ("general", "style")
@@ -59,12 +60,13 @@ class WorkspaceSettingsStore:
         values = payload["settings"]
         if not isinstance(values, dict) or set(values) != set(WORKSPACE_SECTIONS):
             raise ValueError("workspace_settings.json 缺少配置分类或包含未知分类")
+        migrated = migrate_legacy_material_timeout(values)
         # 延迟导入以复用同一严格字段校验，防止升级时静默丢弃未知数据。
         from .platforms import _validate_fields
 
-        for section, fields in values.items():
+        for section, fields in migrated.items():
             _validate_fields(DrawpicConfig.model_fields[section].annotation, fields)
-        return payload
+        return {**payload, "settings": migrated}
 
     def read_payload(self) -> Dict[str, Any]:
         return self.validate_payload(read_json_file(self.path))

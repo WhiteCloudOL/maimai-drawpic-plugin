@@ -492,14 +492,19 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "빠른 멀티모달 모델을 권장합니다. planner, replyer, vlm 또는 MaiBot에 설정된 모델 이름을 사용할 수 있습니다.",
     ),
     "ReferenceConfig.material_vision_timeout_seconds": (
-        "Default: 60 seconds. Allowed range: 5–60 seconds. Material preparation has a 90-second total limit.",
-        "既定値は60秒、設定範囲は5～60秒です。素材の準備全体は最大90秒です。",
-        "기본값은 60초이며 5~60초로 설정할 수 있습니다. 전체 소재 준비는 최대 90초입니다.",
+        "Default: 60 seconds. Range: 30–300 seconds, subject to the remaining material preparation time.",
+        "既定値は60秒、設定範囲は30～300秒です。残りの素材準備時間が上限になります。",
+        "기본값은 60초이며 30~300초로 설정할 수 있습니다. 남은 소재 준비 시간을 넘길 수 없습니다.",
     ),
     "ReferenceConfig.material_vision_attempts": (
         "Default: 3 attempts, including the first. Allowed range: 1–4. A mismatch moves on to the next image.",
         "既定値は初回を含めて3回、設定範囲は1～4回です。一致しなければ次の画像を確認します。",
         "기본값은 첫 시도를 포함해 총 3회이며 1~4회로 설정할 수 있습니다. 일치하지 않으면 다음 이미지를 확인합니다.",
+    ),
+    "ReferenceConfig.material_preparation_timeout_seconds": (
+        "Default: 90 seconds. Range: 30–600 seconds, including search, downloads, and recognition.",
+        "既定値は90秒、設定範囲は30～600秒です。検索、ダウンロード、識別を含みます。",
+        "기본값은 90초이며 30~600초로 설정할 수 있습니다. 검색, 다운로드, 인식이 포함됩니다.",
     ),
     "ReferenceConfig.web_search_provider": (
         "MaiBot uses the host's configured search service. DeepSeek uses a separate API key.",
@@ -823,6 +828,7 @@ _FIELD_LABELS.update({
     "material_model": ("Recognition model", "識別モデル", "인식 모델"),
     "material_vision_timeout_seconds": ("Vision timeout (seconds)", "画像認識タイムアウト（秒）", "이미지 인식 제한 시간(초)"),
     "material_vision_attempts": ("Vision attempts", "画像認識の試行回数", "이미지 인식 시도 횟수"),
+    "material_preparation_timeout_seconds": ("Material preparation timeout (seconds)", "素材準備タイムアウト（秒）", "소재 준비 제한 시간(초)"),
     "self_keywords": ("Trigger keywords", "トリガーキーワード", "트리거 키워드"),
     "references": ("References and materials", "参照と素材", "참조 및 소재"),
     "self_reference_enabled": ("Enable self references", "自身の参照を有効化", "자신의 참조 활성화"),

@@ -1,6 +1,7 @@
 """独立搜索协议、候选边界和工作台密钥所有权；全部使用模拟服务。"""
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import asyncio
 import json
 import logging
@@ -137,6 +138,40 @@ def test_maibot_page_failure_keeps_other_candidates(monkeypatch):
         context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=fetch), logger=logging.getLogger("search-test"))
         images = await materials.MaterialSource(context, config).web("甘雨")
         assert len(images) == 1 and images[0].url.endswith("valid.webp")
+    asyncio.run(run())
+
+
+def test_candidate_collection_skips_page_artifacts_and_recovers_download_slots(monkeypatch):
+    async def run():
+        materials = module("infrastructure.references.materials")
+        errors = module("domain.errors")
+        config = module("domain.configuration.models").DrawpicConfig()
+        main = "https://example.com/first"
+        second = "https://example.com/second"
+        ads = '<img src="https://tracker.example/pixel"><img src="/icon.svg"><img width="1" height="1" src="/spacer.png">'
+        broken = "".join(f'<img src="/unavailable-{number}.png">' for number in range(6))
+        search = AsyncMock(return_value={"results": [
+            {"url": main, "content": ads + broken + '<img src="/article.png">'},
+            {"url": main, "content": ads},
+            {"url": second, "content": ads},
+        ]})
+        fetch = AsyncMock(return_value={"content": '<img src="/irrelevant.svg"><meta name="twitter:image" content="/cover.webp">'})
+        urls = []
+
+        async def download(url, **kwargs):
+            urls.append(url)
+            assert "tracker" not in url and not url.endswith((".svg", "spacer.png"))
+            if "/unavailable-" in url:
+                raise errors.ProviderResultError("HTTP 403")
+            return image_bytes()
+
+        monkeypatch.setattr(materials, "download_image", download)
+        context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=fetch), logger=logging.getLogger("search-test"))
+        images = await materials.MaterialSource(context, config).web("DeepSeek 吉祥物 鲸鱼 参考图")
+        fetch.assert_awaited_once_with(second)
+        assert [image.url for image in images] == ["https://example.com/cover.webp", "https://example.com/article.png"]
+        assert len(urls) == 8
+
     asyncio.run(run())
 
 

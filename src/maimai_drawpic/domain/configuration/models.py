@@ -13,7 +13,7 @@ from .common import (
 )
 from .styles import StyleConfig as StyleConfig, StylePresetConfig as StylePresetConfig
 from .styles import ReferenceBindingConfig
-from .references import ReferenceConfig
+from .references import ReferenceConfig, migrate_legacy_material_timeout
 from .platforms.openai import (
     OpenAICompatibleInstanceConfig as OpenAICompatibleInstanceConfig,
     OpenAIModelConfig as OpenAIModelConfig,
@@ -91,11 +91,11 @@ apply_config_i18n(
 
 
 def migrate_legacy_review_config(config_data: Mapping[str, Any]) -> dict[str, Any]:
-    """将旧版独立审核配置节迁移到通用配置。"""
+    """迁移旧版通用设置、独立审核配置节和模型字段。"""
 
     migrated_config = {
         str(section_name): dict(section_value) if isinstance(section_value, Mapping) else section_value
-        for section_name, section_value in config_data.items()
+        for section_name, section_value in migrate_legacy_material_timeout(config_data).items()
     }
     general_config = migrated_config.setdefault("general", {})
     if not isinstance(general_config, dict):
