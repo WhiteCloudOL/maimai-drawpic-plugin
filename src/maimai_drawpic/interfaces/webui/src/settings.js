@@ -25,6 +25,7 @@
     let html = "";
     if (name === "general") {
       html += group("默认任务", key => ["default_model", "fallback_model", "fallback_models", "request_retry_count", "request_timeout_seconds"].includes(key));
+      html += group("提示词英文改写", key => key.startsWith("prompt_rewrite_"));
       html += group("聊天回传", key => ["command_reply_mode", "sync_generated_images_to_history", "failure_reason_enabled"].includes(key));
       html += group("插件联动", key => key === "integration_api_enabled");
       html += group("高级设置", key => /unsupported_models$/.test(key) || key === "skip_image_url_ip_check", true);

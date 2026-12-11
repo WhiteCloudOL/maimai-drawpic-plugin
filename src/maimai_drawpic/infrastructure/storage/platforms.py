@@ -397,7 +397,9 @@ class WorkspaceConfigStore:
             legacy._import_legacy_platforms(document)
             providers = transaction["platforms"]["payload"]["providers"]
 
-            saved = migrate_legacy_material_timeout(transaction["settings"]["payload"]["settings"])
+            saved = workspace_config(DrawpicConfig.model_validate(
+                migrate_legacy_material_timeout(transaction["settings"]["payload"]["settings"])
+            ).model_dump(mode="json"))
             restored = workspace_config(
                 DrawpicConfig.model_validate(migrate_legacy_review_config(document)).model_dump(mode="json")
             )

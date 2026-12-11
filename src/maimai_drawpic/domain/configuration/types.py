@@ -17,7 +17,7 @@ QuotaPeriodMode = Literal["daily", "weekly", "monthly", "once"]
 
 AccessListMode = Literal["blacklist", "whitelist"]
 
-ReviewModelTask = Literal["replyer", "planner", "vlm"]
+LLM_TASK_NAMES = ("planner", "replyer", "vlm")
 
 ProxyScheme = Literal["http", "https"]
 

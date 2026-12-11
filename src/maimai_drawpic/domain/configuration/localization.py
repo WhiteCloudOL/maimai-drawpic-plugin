@@ -133,6 +133,11 @@ _FIELD_LABELS: Dict[str, Tuple[str, str, str]] = {
     "image_review_retry_count": ("Image Review Retries", "画像審査の再試行回数", "이미지 검토 재시도 횟수"),
     "prompt_review_model": ("Prompt Review Model", "プロンプト審査モデル", "프롬프트 검토 모델"),
     "image_review_model": ("Image Review Model", "画像審査モデル", "이미지 검토 모델"),
+    "prompt_rewrite_model": ("Rewrite Model", "書き換えモデル", "재작성 모델"),
+    "prompt_rewrite_timeout_seconds": ("Rewrite Timeout (seconds)", "書き換えタイムアウト（秒）", "재작성 제한 시간(초)"),
+    "prompt_rewrite_max_tokens": ("Rewrite Output Limit (tokens)", "書き換え出力上限（トークン）", "재작성 출력 한도(토큰)"),
+    "prompt_review_max_tokens": ("Prompt Review Output Limit (tokens)", "プロンプト審査出力上限（トークン）", "프롬프트 검토 출력 한도(토큰)"),
+    "image_review_max_tokens": ("Image Review Output Limit (tokens)", "画像審査出力上限（トークン）", "이미지 검토 출력 한도(토큰)"),
     "prompt_review_timeout_seconds": ("Prompt Review Wait (seconds)", "プロンプト審査の待機時間（秒）", "프롬프트 검토 대기 시간(초)"),
     "image_review_timeout_seconds": ("Image Review Wait (seconds)", "画像審査の待機時間（秒）", "이미지 검토 대기 시간(초)"),
     "skip_image_url_ip_check": (
@@ -644,14 +649,39 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "기본 추가 2회, 최대 3회 호출합니다. 범위 0~5. 같은 이미지의 검토만 재시도하고 이미지를 다시 생성하지 않습니다. 거부와 취소는 재시도하지 않습니다.",
     ),
     "GeneralConfig.prompt_review_model": (
-        "Default: vlm. Use the models configured for the Host replyer, planner or vlm task group.",
-        "既定は vlm。Host の replyer、planner、vlm タスクグループに設定されたモデルを使用します。",
-        "기본값은 vlm입니다. Host의 replyer, planner 또는 vlm 작업 그룹에 설정된 모델을 사용합니다.",
+        "Default: vlm. Choose a task group or enter a model name configured in MaiBot.",
+        "既定は vlm。タスクグループを選ぶか、MaiBot に設定したモデル名を入力します。",
+        "기본값은 vlm입니다. 작업 그룹을 선택하거나 MaiBot에 설정된 모델 이름을 입력하세요.",
     ),
     "GeneralConfig.image_review_model": (
-        "Default: vlm. replyer and planner are also available, but every model in the selected group must support images or review fails.",
-        "既定は vlm。replyer と planner も選択できますが、選択したグループのモデルが画像入力に対応していない場合は審査に失敗します。",
-        "기본값은 vlm입니다. replyer와 planner도 선택할 수 있지만 선택한 그룹의 모델이 이미지 입력을 지원하지 않으면 검토에 실패합니다.",
+        "Default: vlm. Choose a task group or a specific model. The model used must accept images.",
+        "既定は vlm。タスクグループまたは個別モデルを選択します。使用するモデルは画像入力に対応している必要があります。",
+        "기본값은 vlm입니다. 작업 그룹이나 특정 모델을 선택하세요. 사용되는 모델은 이미지 입력을 지원해야 합니다.",
+    ),
+    "GeneralConfig.prompt_rewrite_model": (
+        "Default: replyer. Choose a task group or enter a model name configured in MaiBot.",
+        "既定は replyer。タスクグループを選ぶか、MaiBot に設定したモデル名を入力します。",
+        "기본값은 replyer입니다. 작업 그룹을 선택하거나 MaiBot에 설정된 모델 이름을 입력하세요.",
+    ),
+    "GeneralConfig.prompt_rewrite_timeout_seconds": (
+        "Default: 60 seconds. Range: 5–600 seconds. Applies to each rewrite call.",
+        "既定は60秒、範囲は5～600秒。書き換えの呼び出しごとに適用されます。",
+        "기본값은 60초이며 5~600초로 설정할 수 있습니다. 재작성 호출마다 적용됩니다.",
+    ),
+    "GeneralConfig.prompt_rewrite_max_tokens": (
+        "Default: 1024. Range: 128–16384. Increase if a reasoning model's output is truncated.",
+        "既定は1024、範囲は128～16384。推論モデルの出力が途中で切れるときに増やせます。",
+        "기본값은 1024이며 범위는 128~16384입니다. 추론 모델의 출력이 잘리면 값을 높이세요.",
+    ),
+    "GeneralConfig.prompt_review_max_tokens": (
+        "Default: 512. Range: 128–16384. Increase if a reasoning model's output is truncated.",
+        "既定は512、範囲は128～16384。推論モデルの出力が途中で切れるときに増やせます。",
+        "기본값은 512이며 범위는 128~16384입니다. 추론 모델의 출력이 잘리면 값을 높이세요.",
+    ),
+    "GeneralConfig.image_review_max_tokens": (
+        "Default: 512. Range: 128–16384. Increase if a reasoning model's output is truncated.",
+        "既定は512、範囲は128～16384。推論モデルの出力が途中で切れるときに増やせます。",
+        "기본값은 512이며 범위는 128~16384입니다. 추론 모델의 출력이 잘리면 값을 높이세요.",
     ),
     "GeneralConfig.prompt_review_timeout_seconds": (
         "Default: 60 seconds per attempt, range 5–600; retries have separate budgets. Continue immediately when review finishes, without bypassing failed review.",

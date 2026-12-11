@@ -316,6 +316,29 @@ def test_legacy_settings_upgrade_backs_up_original_bytes(tmp_path):
     assert set(upgraded["settings"]) == {"general", "style"}
 
 
+def test_pending_transaction_compares_legacy_review_settings_with_defaults(tmp_path, monkeypatch):
+    store = pending_transaction(tmp_path, monkeypatch)
+    transaction = json.loads(store.transaction_path.read_text(encoding="utf-8"))
+    general = transaction["settings"]["payload"]["settings"]["general"]
+    for field in (
+        "prompt_rewrite_model", "prompt_rewrite_timeout_seconds", "prompt_rewrite_max_tokens",
+        "prompt_review_max_tokens", "image_review_max_tokens",
+    ):
+        del general[field]
+    general.update(prompt_review_model="replyer", image_review_model="planner")
+    storage.write_json_atomically(store.transaction_path, transaction)
+    store.config_path.write_text(tomlkit.dumps({"general": general}), encoding="utf-8")
+
+    restarted = storage.WorkspaceConfigStore(store.path.parent, store.config_path)
+    restarted.initialize({})
+    assert_renamed(restarted, transaction["settings"]["payload"]["revision"])
+    assert not restarted.transaction_path.exists()
+    effective = restarted.settings.values["general"]
+    assert effective["prompt_review_model"] == "task:replyer"
+    assert effective["image_review_model"] == "task:planner"
+    assert effective["prompt_review_max_tokens"] == effective["image_review_max_tokens"] == 512
+
+
 @pytest.mark.parametrize("damage", ["unknown_field", "missing_section", "bad_revision"])
 def test_invalid_settings_not_overwritten_during_migration(tmp_path, damage):
     store = new_store(tmp_path)

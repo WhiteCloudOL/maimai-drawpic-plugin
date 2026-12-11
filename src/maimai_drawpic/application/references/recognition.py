@@ -11,6 +11,7 @@ from ...domain.configuration.references import DEFAULT_MATERIAL_VISION_ATTEMPTS,
 from ...domain.references import ReferenceImage
 from ...domain.task_errors import TaskRequestError
 from ...infrastructure.media.images import detect_image_format
+from ..llm import resolve_llm_route
 from .prompts import PROMPTS
 
 
@@ -47,10 +48,7 @@ class ReferenceRecognizer:
                         {"type": "image", "image_format": detect_image_format(image.raw),
                          "image_base64": base64.b64encode(image.raw).decode("ascii")}]}]
             messages = await asyncio.to_thread(encode)
-        task = {"vlm": "vlm", "task:vlm": "vlm", "task:planner": "planner", "task:replyer": "replyer"}.get(self.model)
-        route = {"task_name": task or "vlm"}
-        if task is None:
-            route["model_name"] = self.model.removeprefix("model:")
+        route = resolve_llm_route(self.model, default_task="vlm")
         timeout = self.vision_timeout_seconds if image is not None else 20
         attempts = self.vision_attempts if image is not None else 1
         response = None

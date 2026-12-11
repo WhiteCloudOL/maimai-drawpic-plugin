@@ -20,15 +20,26 @@ def review_context(generate):
 
 
 @pytest.mark.parametrize("stage", ["prompt", "image"])
-@pytest.mark.parametrize("model", ["replyer", "planner", "vlm"])
-def test_review_model_and_rpc_budget_are_independent(stage: str, model: str) -> None:
+@pytest.mark.parametrize(("model", "route"), [
+    ("replyer", {"task_name": "replyer"}),
+    ("planner", {"task_name": "planner"}),
+    ("vlm", {"task_name": "vlm"}),
+    ("model:planner", {"task_name": "vlm", "model_name": "planner"}),
+])
+def test_review_model_and_rpc_budget_are_independent(stage: str, model: str, route: dict[str, str]) -> None:
     async def run() -> None:
         config = DrawpicConfig()
         config.general.prompt_review_enabled = config.general.image_review_enabled = True
         assert config.general.prompt_review_model == config.general.image_review_model == "vlm"
         assert config.general.prompt_review_timeout_seconds == config.general.image_review_timeout_seconds == 60
-        setattr(config.general, f"{stage}_review_model", model)
-        setattr(config.general, f"{stage}_review_timeout_seconds", 75 if stage == "prompt" else 135)
+        assert config.general.prompt_review_max_tokens == config.general.image_review_max_tokens == 512
+        timeout, max_tokens = (75, 2048) if stage == "prompt" else (135, 4096)
+        config.general = type(config.general).model_validate({
+            **config.general.model_dump(),
+            f"{stage}_review_model": model,
+            f"{stage}_review_timeout_seconds": timeout,
+            f"{stage}_review_max_tokens": max_tokens,
+        })
         llm = AsyncMock(return_value=PASS)
         service = Moderation(config, review_context(llm))
         raw = image_bytes()
@@ -41,11 +52,11 @@ def test_review_model_and_rpc_budget_are_independent(stage: str, model: str) -> 
             assert base64.b64decode(payload[0]["content"][1]["image_base64"]) == raw
         assert result.passed
         assert llm.await_args.kwargs == {
-            "model": model, "temperature": 0.0, "max_tokens": 512,
-            "rpc_timeout_ms": 75000 if stage == "prompt" else 135000,
+            **route, "temperature": 0.0, "max_tokens": max_tokens, "rpc_timeout_ms": timeout * 1000,
         }
         other = "image" if stage == "prompt" else "prompt"
         assert getattr(config.general, f"{other}_review_timeout_seconds") == 60
+        assert getattr(config.general, f"{other}_review_max_tokens") == 512
 
     asyncio.run(run())
 
@@ -130,7 +141,7 @@ def test_review_defaults_retry_twice_and_log_each_attempt(stage: str, failure) -
         assert len(warnings) == 2
         assert all("retrying=True" in line for line in warnings)
         assert any("attempt=3 total_attempts=3 result=PASS duration_ms=" in line for line in logs)
-        assert all("task_id=audit-fixture" in line and "model_task=vlm" in line for line in logs + warnings)
+        assert all("task_id=audit-fixture" in line and "model_selection=vlm" in line for line in logs + warnings)
         assert "private fixture prompt" not in "\n".join(logs + warnings)
 
     asyncio.run(run())

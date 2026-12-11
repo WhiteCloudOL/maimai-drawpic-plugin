@@ -627,7 +627,7 @@ test('tag control: IME stays intact, Enter commits unique tags, limits preserve 
 });
 
 test('recognition model control distinguishes the default task from a concrete model with the same name', () => {
-  const h = harness('forms'), control = { dataset: { control: 'recognition-model' } };
+  const h = harness('forms'), control = { dataset: { control: 'llm-model' } };
   const alias = h.U.formControls.scalar('material_model', {}, 'task:vlm', 'material-model');
   assert.match(alias, /<option value="vlm" selected>/);
   assert.doesNotMatch(alias, /value="task:vlm"/);
@@ -639,6 +639,13 @@ test('recognition model control distinguishes the default task from a concrete m
   for (const task of ['task:planner', 'task:replyer']) {
     h.get('[data-choice-select]').value = task;
     assert.equal(h.U.formControls.read(control), task);
+  }
+  for (const key of ['prompt_rewrite_model', 'prompt_review_model', 'image_review_model']) {
+    const legacy = h.U.formControls.scalar(key, {}, 'replyer', key);
+    assert.match(legacy, /<option value="task:replyer" selected>/);
+    const concrete = h.U.formControls.scalar(key, {}, 'model:replyer', key);
+    assert.match(concrete, /<option value="__workspace_custom__" selected>/);
+    assert.match(concrete, /data-custom-value[^>]*value="replyer"/);
   }
 });
 

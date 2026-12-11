@@ -4,7 +4,7 @@ from maibot_sdk import Field, PluginConfigBase
 from pydantic import field_validator
 from typing import List
 
-from .types import AccessListMode, CommandReplyMode, ProxyScheme, QuotaPeriodMode, ReviewModelTask
+from .types import LLM_TASK_NAMES, AccessListMode, CommandReplyMode, ProxyScheme, QuotaPeriodMode
 from .references import ReferenceConfig
 
 
@@ -23,7 +23,7 @@ class PluginSectionConfig(PluginConfigBase):
         },
     )
     config_version: str = Field(
-        default="2.56.0",
+        default="2.57.0",
         description="配置版本",
         json_schema_extra={
             "hint": "配置版本",
@@ -177,6 +177,33 @@ class GeneralConfig(PluginConfigBase):
             "order": 2,
         },
     )
+    prompt_rewrite_model: str = Field(
+        default="task:replyer", min_length=1, max_length=206,
+        description="提示词英文改写使用的 MaiBot 任务组或具体模型",
+        json_schema_extra={
+            "label": "改写模型",
+            "hint": "默认使用 replyer。可选任务组，或填写 MaiBot 中配置的具体模型名称。",
+            "order": 2.1,
+        },
+    )
+    prompt_rewrite_timeout_seconds: int = Field(
+        default=60, ge=5, le=600, strict=True,
+        description="单次提示词英文改写等待时间（秒）",
+        json_schema_extra={
+            "label": "改写超时（秒）",
+            "hint": "默认 60 秒，可设 5～600 秒。每次改写独立计时。",
+            "order": 2.2,
+        },
+    )
+    prompt_rewrite_max_tokens: int = Field(
+        default=1024, ge=128, le=16384, strict=True,
+        description="单次提示词英文改写的输出 token 上限",
+        json_schema_extra={
+            "label": "改写输出上限（tokens）",
+            "hint": "默认 1024，可设 128～16384。思考模型的结果被截断时可调高。",
+            "order": 2.3,
+        },
+    )
     skip_image_url_ip_check: bool = Field(
         default=False,
         description="忽略提供商返回图片地址的 IP 范围与内网同源限制",
@@ -313,12 +340,12 @@ class GeneralConfig(PluginConfigBase):
             "order": 13,
         },
     )
-    prompt_review_model: ReviewModelTask = Field(
-        default="vlm",
-        description="提示词审核使用的宿主模型任务",
+    prompt_review_model: str = Field(
+        default="vlm", min_length=1, max_length=206,
+        description="提示词审核使用的 MaiBot 任务组或具体模型",
         json_schema_extra={
             "label": "提示词审核模型",
-            "hint": "默认 vlm；沿用 MaiBot 中对应任务组的模型配置，可选 replyer、planner 或 vlm。",
+            "hint": "默认使用 vlm。可选任务组，或填写 MaiBot 中配置的具体模型名称。",
             "order": 13.1,
         },
     )
@@ -338,6 +365,15 @@ class GeneralConfig(PluginConfigBase):
             "label": "提示词审核重试次数",
             "hint": "默认额外重试 2 次，最多调用 3 次；可设 0～5 次，0 表示关闭。明确拒绝和取消不重试。",
             "order": 13.3,
+        },
+    )
+    prompt_review_max_tokens: int = Field(
+        default=512, ge=128, le=16384, strict=True,
+        description="单次提示词审核的输出 token 上限",
+        json_schema_extra={
+            "label": "提示词审核输出上限（tokens）",
+            "hint": "默认 512，可设 128～16384。思考模型的结果被截断时可调高。",
+            "order": 13.4,
         },
     )
     prompt_review_prompt: str = Field(
@@ -371,12 +407,12 @@ class GeneralConfig(PluginConfigBase):
             "order": 15,
         },
     )
-    image_review_model: ReviewModelTask = Field(
-        default="vlm",
-        description="生成图片审核使用的宿主模型任务",
+    image_review_model: str = Field(
+        default="vlm", min_length=1, max_length=206,
+        description="生成图片审核使用的 MaiBot 任务组或具体模型",
         json_schema_extra={
             "label": "图片审核模型",
-            "hint": "默认 vlm；也可选择 replyer 或 planner，但该任务组中的模型必须支持图片输入，否则审核会失败。",
+            "hint": "默认使用 vlm。可选任务组或指定模型，实际使用的模型必须支持图片输入。",
             "order": 15.1,
         },
     )
@@ -396,6 +432,15 @@ class GeneralConfig(PluginConfigBase):
             "label": "图片审核重试次数",
             "hint": "默认额外重试 2 次，最多调用 3 次；可设 0～5 次，0 表示关闭。只重试同一图片的审核，明确拒绝和取消不重试。",
             "order": 15.3,
+        },
+    )
+    image_review_max_tokens: int = Field(
+        default=512, ge=128, le=16384, strict=True,
+        description="每张图片单次审核的输出 token 上限",
+        json_schema_extra={
+            "label": "图片审核输出上限（tokens）",
+            "hint": "默认 512，可设 128～16384。思考模型的结果被截断时可调高。",
+            "order": 15.4,
         },
     )
     image_review_prompt: str = Field(
@@ -421,6 +466,19 @@ class GeneralConfig(PluginConfigBase):
             "order": 16,
         },
     )
+
+
+    @field_validator("prompt_rewrite_model", "prompt_review_model", "image_review_model")
+    @classmethod
+    def normalize_llm_model(cls, value: str) -> str:
+        value = value.strip()
+        if not value or value == "model:":
+            raise ValueError("模型名称不能为空")
+        if value in ("replyer", "planner"):
+            return f"task:{value}"
+        if value.startswith("task:") and value.removeprefix("task:") not in LLM_TASK_NAMES:
+            raise ValueError("模型任务组必须为 planner、replyer 或 vlm")
+        return value
 
 
 class ProxyConfig(PluginConfigBase):

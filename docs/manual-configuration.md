@@ -180,6 +180,9 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
       "fallback_models": [],
       "request_retry_count": 1,
       "request_timeout_seconds": 150,
+      "prompt_rewrite_model": "task:replyer",
+      "prompt_rewrite_timeout_seconds": 60,
+      "prompt_rewrite_max_tokens": 1024,
       "skip_image_url_ip_check": false,
       "sync_generated_images_to_history": false,
       "admin_user_ids": [],
@@ -187,10 +190,12 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
       "prompt_review_model": "vlm",
       "prompt_review_timeout_seconds": 60,
       "prompt_review_retry_count": 2,
+      "prompt_review_max_tokens": 512,
       "image_review_enabled": false,
       "image_review_model": "vlm",
       "image_review_timeout_seconds": 60,
       "image_review_retry_count": 2,
+      "image_review_max_tokens": 512,
       "references": {
         "self_reference_enabled": false,
         "self_names": ["麦麦"],
@@ -245,7 +250,9 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
 - `request_retry_count`：每模型额外重试次数，默认 1，可选 0～5；不是遇到任何失败都重新绘图。内容审核位于插件设置的独立分类，文件中的字段仍在 `general` 下。
 - `request_timeout_seconds`：单次平台尝试的超时预算，不是任务整体的永久等待时间。
 - `skip_image_url_ip_check`：默认 `false`。仅在可信内网图床或 TUN/Fake-IP 等特殊 DNS 环境需要时设为 `true`；手动/系统代理会自动保留域名交由代理解析，详见[图片下载说明](configuration.md#请求与安全边界)。
-- `prompt_review_model`、`image_review_model`：分别选择提示词和图片审核使用的宿主任务组，均默认 `vlm`，还可填 `replyer` 或 `planner`；图片审核必须使用支持图片输入的模型。
+- `prompt_rewrite_model`、`prompt_review_model`、`image_review_model` 分别选择英文改写、提示词审核和图片审核的模型。任务组可填 `task:replyer`、`task:planner` 或 `vlm`，默认依次为 `task:replyer`、`vlm`、`vlm`。用 `model:名称` 指定 MaiBot 中配置的具体模型，例如 `model:planner`。旧审核配置中的 `replyer` 和 `planner` 仍按任务组读取。图片审核需要支持图片输入。
+- `prompt_rewrite_timeout_seconds` 控制每次英文改写的等待时间，默认 60 秒，范围 5～600 秒。
+- `prompt_rewrite_max_tokens`、`prompt_review_max_tokens`、`image_review_max_tokens` 分别控制三个阶段单次调用的输出上限，默认依次为 1024、512、512，范围均为 128～16384。
 - `prompt_review_timeout_seconds`、`image_review_timeout_seconds`：分别控制两类审核单次尝试的最长等待时间，单位秒，均默认 60，范围 5～600；与图片生成超时独立，审核提前完成即继续。
 - `prompt_review_retry_count`、`image_review_retry_count`：分别控制两类审核失败后额外重试的次数，默认 2，范围 0～5；0 表示关闭。明确拒绝或取消不重试，图片审核重试不重新生图。
 - `admin_user_ids`：字符串列表，例如 `["12345678"]`；不同适配器的用户 ID 形式可能不同。

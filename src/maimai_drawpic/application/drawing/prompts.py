@@ -1,7 +1,9 @@
 from typing import Optional
+import asyncio
 import re
 import unicodedata
 
+from ..llm import resolve_llm_route
 from ..moderation import DrawpicModerationService
 from ...domain.errors import ProviderRequestError
 from ...domain.styles import deduplicate_negative_prompt
@@ -42,6 +44,9 @@ class PromptReviewMixin:
         if not self.router.should_rewrite_prompt_to_english(provider_name, model):
             return prompt
 
+        settings = self.router.config.general
+        timeout = settings.prompt_rewrite_timeout_seconds
+        route = resolve_llm_route(settings.prompt_rewrite_model, default_task="replyer")
         rewritten_prompt = ""
         validation_error = ""
         for attempt_index in range(self.PROMPT_REWRITE_ATTEMPTS):
@@ -54,12 +59,17 @@ class PromptReviewMixin:
                     rewritten_prompt=rewritten_prompt,
                 )
             )
-            response = await self.ctx.llm.generate(
-                rendered_prompt,
-                model="replyer",
-                temperature=0.0,
-                max_tokens=1024,
-            )
+            try:
+                async with asyncio.timeout(timeout):
+                    response = await self.ctx.llm.generate(
+                        rendered_prompt,
+                        **route,
+                        temperature=0.0,
+                        max_tokens=settings.prompt_rewrite_max_tokens,
+                        rpc_timeout_ms=timeout * 1000,
+                    )
+            except TimeoutError:
+                raise RuntimeError(f"英文提示词改写超时，超过 {timeout} 秒") from None
             rewritten_prompt = self._normalize_rewritten_prompt(
                 DrawpicModerationService._extract_llm_response(response)
             )

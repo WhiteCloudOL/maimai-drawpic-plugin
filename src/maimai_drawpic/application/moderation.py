@@ -7,9 +7,9 @@ import base64
 import re
 
 from ..domain.configuration.models import DrawpicConfig
-from ..domain.configuration.types import ReviewModelTask
 from ..infrastructure.http import sanitize_provider_text
 from ..infrastructure.media.images import detect_image_format
+from .llm import resolve_llm_route
 
 
 @dataclass(slots=True)
@@ -64,6 +64,7 @@ class DrawpicModerationService:
         return await self._review(
             rendered_prompt,
             model=self.config.general.prompt_review_model,
+            max_tokens=self.config.general.prompt_review_max_tokens,
             timeout_seconds=self.config.general.prompt_review_timeout_seconds,
             retry_count=self.config.general.prompt_review_retry_count,
             stage="提示词审核",
@@ -86,6 +87,7 @@ class DrawpicModerationService:
         return await self._review(
             messages,
             model=self.config.general.image_review_model,
+            max_tokens=self.config.general.image_review_max_tokens,
             timeout_seconds=self.config.general.image_review_timeout_seconds,
             retry_count=self.config.general.image_review_retry_count,
             stage="图片审核",
@@ -97,7 +99,8 @@ class DrawpicModerationService:
         self,
         prompt: Union[str, List[Dict[str, Any]]],
         *,
-        model: ReviewModelTask,
+        model: str,
+        max_tokens: int,
         timeout_seconds: int,
         retry_count: int,
         stage: str,
@@ -113,12 +116,13 @@ class DrawpicModerationService:
             for attempt in range(1, total_attempts + 1):
                 started = loop.time()
                 self.ctx.logger.debug(
-                    "审核请求开始: task_id=%s stage=%s image_index=%s model_task=%s attempt=%s total_attempts=%s timeout_seconds=%s",
-                    task_id, stage, image_index, model, attempt, total_attempts, timeout_seconds,
+                    "审核请求开始: task_id=%s stage=%s image_index=%s model_selection=%s "
+                    "attempt=%s total_attempts=%s timeout_seconds=%s max_tokens=%s",
+                    task_id, stage, image_index, model, attempt, total_attempts, timeout_seconds, max_tokens,
                 )
                 try:
                     response = await self._generate_review(
-                        prompt, model=model, timeout_seconds=timeout_seconds, stage=stage,
+                        prompt, model=model, max_tokens=max_tokens, timeout_seconds=timeout_seconds, stage=stage,
                     )
                     result = self._parse_review_response(self._extract_llm_response(response))
                 except Exception as exc:
@@ -126,7 +130,7 @@ class DrawpicModerationService:
                     code = exc.code if isinstance(exc, ReviewError) else type(exc).__name__
                     detail = str(exc) if isinstance(exc, ReviewError) else ""
                     self.ctx.logger.warning(
-                        "审核请求失败: task_id=%s stage=%s image_index=%s model_task=%s attempt=%s total_attempts=%s "
+                        "审核请求失败: task_id=%s stage=%s image_index=%s model_selection=%s attempt=%s total_attempts=%s "
                         "error_code=%s error_type=%s retrying=%s duration_ms=%s error=%s",
                         task_id, stage, image_index, model, attempt, total_attempts,
                         code, type(exc).__name__, will_retry, round((loop.time() - started) * 1000), detail,
@@ -136,14 +140,14 @@ class DrawpicModerationService:
                     await asyncio.sleep(min(0.25 * attempt, 1.0))
                     continue
                 self.ctx.logger.debug(
-                    "审核请求完成: task_id=%s stage=%s image_index=%s model_task=%s attempt=%s total_attempts=%s result=%s duration_ms=%s",
+                    "审核请求完成: task_id=%s stage=%s image_index=%s model_selection=%s attempt=%s total_attempts=%s result=%s duration_ms=%s",
                     task_id, stage, image_index, model, attempt, total_attempts,
                     "PASS" if result.passed else "REJECT", round((loop.time() - started) * 1000),
                 )
                 return result
         except asyncio.CancelledError:
             self.ctx.logger.debug(
-                "审核已取消: task_id=%s stage=%s image_index=%s model_task=%s attempt=%s total_attempts=%s duration_ms=%s",
+                "审核已取消: task_id=%s stage=%s image_index=%s model_selection=%s attempt=%s total_attempts=%s duration_ms=%s",
                 task_id, stage, image_index, model, attempt, total_attempts,
                 round((loop.time() - started) * 1000),
             )
@@ -154,7 +158,8 @@ class DrawpicModerationService:
         self,
         prompt: Union[str, List[Dict[str, Any]]],
         *,
-        model: ReviewModelTask,
+        model: str,
+        max_tokens: int,
         timeout_seconds: int,
         stage: str,
     ) -> Dict[str, Any]:
@@ -165,9 +170,9 @@ class DrawpicModerationService:
             async with asyncio.timeout_at(deadline):
                 response = await self.ctx.llm.generate(
                     prompt,
-                    model=model,
+                    **resolve_llm_route(model, default_task="vlm"),
                     temperature=0.0,
-                    max_tokens=512,
+                    max_tokens=max_tokens,
                     rpc_timeout_ms=timeout_seconds * 1000,
                 )
             # 即使下游吞掉取消并返回 PASS，也不得接受已经过期的审核结果。

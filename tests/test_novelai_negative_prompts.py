@@ -1,6 +1,8 @@
 """NAI 多角色反向词的归属、实例开关和改写失败边界，不访问真实平台。"""
 
 from copy import deepcopy
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 import asyncio
 import base64
 import json
@@ -9,6 +11,58 @@ import pytest
 
 from test_routing_review_fixes import add_provider, module, set_settings
 from test_workspace import image_bytes, make_plugin as make_plugin
+
+
+def test_english_rewrite_applies_workspace_model_token_and_timeout_settings(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin(False)
+        await plugin.on_load()
+        try:
+            await add_provider(
+                plugin, "novelai", "NAI", models=["nai-diffusion-3"],
+                negative_prompt_enabled=False, rewrite_prompt_to_english=True,
+            )
+            capability = AsyncMock(return_value={"success": True, "response": "a cat"})
+            monkeypatch.setattr(plugin.ctx, "call_capability", capability)
+            service = plugin._require_draw_service()
+            assert await service.rewrite_prompt_to_english_if_needed("猫", "novelai", "NAI/nai-diffusion-3") == "a cat"
+            assert capability.await_args.args == ("llm.generate",)
+            assert {key: value for key, value in capability.await_args.kwargs.items() if key != "prompt"} == {
+                "model": "", "task_name": "replyer", "temperature": 0.0, "max_tokens": 1024, "rpc_timeout_ms": 60000,
+            }
+
+            snapshot = await plugin.workspace_bootstrap()
+            fields = snapshot["schema"]["sections"]["general"]["fields"]
+            timeout = fields["prompt_rewrite_timeout_seconds"]
+            assert (timeout["min"], timeout["max"], timeout["default"]) == (5, 600, 60)
+            await set_settings(
+                plugin, prompt_rewrite_model="model:replyer",
+                prompt_rewrite_timeout_seconds=120, prompt_rewrite_max_tokens=4096,
+            )
+            service = plugin._require_draw_service()
+            assert await service.rewrite_prompt_to_english_if_needed("猫", "novelai", "NAI/nai-diffusion-3") == "a cat"
+            assert {key: value for key, value in capability.await_args.kwargs.items() if key != "prompt"} == {
+                "model": "", "task_name": "replyer", "model_name": "replyer", "temperature": 0.0,
+                "max_tokens": 4096, "rpc_timeout_ms": 120000,
+            }
+            observed_timeouts = []
+
+            def expire_rewrite(seconds):
+                observed_timeouts.append(seconds)
+                return asyncio.timeout(0)
+
+            async def stall(*args, **kwargs):
+                await asyncio.Future()
+
+            capability.side_effect = stall
+            monkeypatch.setattr(module("application.drawing.prompts"), "asyncio", SimpleNamespace(timeout=expire_rewrite))
+            with pytest.raises(RuntimeError, match="英文提示词改写超时，超过 120 秒"):
+                await service.rewrite_prompt_to_english_if_needed("猫", "novelai", "NAI/nai-diffusion-3")
+            assert observed_timeouts == [120]
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
 
 
 @pytest.mark.parametrize("model", ["gateway-custom-image", "nai-diffusion-3", "nai-diffusion-5-full"])

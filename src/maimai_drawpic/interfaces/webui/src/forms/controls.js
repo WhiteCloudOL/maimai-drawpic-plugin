@@ -4,6 +4,8 @@
     { e, $ } = U;
   let sequence = 0;
   const custom = "__workspace_custom__";
+  const llmTasks = { "task:planner": "planner（规划模型）", "task:replyer": "replyer（回复模型）", vlm: "vlm（视觉模型）" };
+  const llmModelFields = new Set(["material_model", "prompt_rewrite_model", "prompt_review_model", "image_review_model"]);
   function optionsHTML(choices, selected, labels = {}) {
     return choices
       .map(
@@ -36,7 +38,7 @@
       return [...node.querySelectorAll("[data-tag-value]")].map(input => input.value);
     }
     const selected = $("[data-choice-select]", node).value;
-    if (node.dataset.control === "recognition-model")
+    if (node.dataset.control === "llm-model")
       return selected === custom ? `model:${$("[data-custom-value]", node).value.trim()}` : selected;
     if (selected !== custom) return selected;
     if (node.dataset.control !== "dimension")
@@ -80,12 +82,14 @@
     const kind = options.kind;
     if (meta.type === "array" && ["self_keywords", "self_names", "tags"].includes(key))
       return tags(value || [], { id, label: meta.label, limit: meta.max_items || 32 });
-    if (key === "material_model") {
+    if (llmModelFields.has(key)) {
       if (value === "task:vlm") value = "vlm";
-      return choice(value.replace(/^model:/, ""), ["task:planner", "task:replyer", "vlm"], { id, label: "识别模型", labels: { "task:planner": "planner（规划模型）", "task:replyer": "replyer（回复模型）", vlm: "vlm（视觉模型）" }, forceCustom: !["task:planner", "task:replyer", "vlm"].includes(value),
+      if (key !== "material_model" && ["planner", "replyer"].includes(value)) value = `task:${value}`;
+      return choice(value.replace(/^model:/, ""), Object.keys(llmTasks), {
+        id, label: meta.label, labels: llmTasks, forceCustom: !Object.hasOwn(llmTasks, value),
         placeholder: "填写 MaiBot 中配置的模型名称", customLabel: "指定模型…" }).replace(
         "data-choice-select", `data-choice-select data-input="${e(key)}"`,
-      ).replace('data-control="choice"', 'data-control="recognition-model"');
+      ).replace('data-control="choice"', 'data-control="llm-model"');
     }
     if (key === "web_search_provider")
       return choice(value, ["maibot", "deepseek"], { id, label: "搜索服务", allowCustom: false,

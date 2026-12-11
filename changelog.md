@@ -1,5 +1,10 @@
 # 更新日志
 
+## 未发布
+
+- 英文改写按可配置的超时等待模型，默认 60 秒，修复模型仍在响应时被 30 秒 RPC 超时中断的问题。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+- 英文改写、提示词审核和图片审核支持分别选择 MaiBot 任务组或具体模型，并可调节输出 token 上限。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+
 ## 2.3.6
 
 ### 主要功能
