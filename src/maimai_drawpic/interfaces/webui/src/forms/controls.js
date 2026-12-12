@@ -4,8 +4,25 @@
     { e, $ } = U;
   let sequence = 0;
   const custom = "__workspace_custom__";
-  const llmTasks = { "task:planner": "planner（规划模型）", "task:replyer": "replyer（回复模型）", vlm: "vlm（视觉模型）" };
+  const taskLabels = {
+    vlm: "视觉模型", planner: "规划模型", replyer: "回复模型", fast_model: "快速模型",
+    utils: "通用工具", memory: "记忆模型", learner: "学习模型", emoji: "表情模型",
+  };
   const llmModelFields = new Set(["material_model", "prompt_rewrite_model", "prompt_review_model", "image_review_model"]);
+  function taskChoices(selected) {
+    const names = U.state.data?.llm_tasks || [];
+    const labels = Object.create(null);
+    for (const name of names) {
+      const key = name === "vlm" ? name : `task:${name}`;
+      labels[key] = Object.hasOwn(taskLabels, name) ? `${name}（${taskLabels[name]}）` : name;
+    }
+    // 任务组临时不可用时仍保留原值，不能在保存其他设置时把它变成具体模型。
+    if ((selected === "vlm" || selected.startsWith("task:")) && !Object.hasOwn(labels, selected)) {
+      const hint = names.length ? "当前未列出" : "未获取任务组";
+      labels[selected] = `${selected.replace(/^task:/, "")}（${hint}）`;
+    }
+    return labels;
+  }
   function optionsHTML(choices, selected, labels = {}) {
     return choices
       .map(
@@ -85,6 +102,7 @@
     if (llmModelFields.has(key)) {
       if (value === "task:vlm") value = "vlm";
       if (key !== "material_model" && ["planner", "replyer"].includes(value)) value = `task:${value}`;
+      const llmTasks = taskChoices(value);
       return choice(value.replace(/^model:/, ""), Object.keys(llmTasks), {
         id, label: meta.label, labels: llmTasks, forceCustom: !Object.hasOwn(llmTasks, value),
         placeholder: "填写 MaiBot 中配置的模型名称", customLabel: "指定模型…" }).replace(

@@ -26,6 +26,7 @@ function node(values = {}) {
     addEventListener(k, fn) { this.listeners[k] = fn; },
     append(...nodes) { this.children.push(...nodes); },
     replaceWith() {},
+    getBoundingClientRect() { return { top: 0 }; },
     querySelectorAll() { return []; },
     classList: { toggle() {} }, contains() { return false; }, focus() {}, scrollIntoView() {}, ...values };
 }
@@ -435,6 +436,25 @@ test('task details: close/navigation/newer request before the first response kee
   h.U.state.modalVersion++; h.calls.at(-1).resolve({}); await second;
   assert.equal(modals, 0);
 });
+test('forms: both review panels keep model, timeout, retries and tokens in matching columns', () => {
+  const h = harness('forms');
+  h.U.state.data = { llm_tasks: ['vlm'] };
+  for (const prefix of ['prompt_review_', 'image_review_']) {
+    const fields = {
+      enabled: { type: 'boolean', default: false },
+      model: { type: 'string', default: 'vlm' },
+      timeout_seconds: { type: 'integer', default: 60 },
+      retry_count: { type: 'integer', default: 2 },
+      max_tokens: { type: 'integer', default: 1024 },
+      prompt: { type: 'string', input_type: 'textarea', default: '' },
+    };
+    const html = h.U.forms.html(Object.fromEntries(
+      Object.entries(fields).map(([name, meta]) => [prefix + name, meta]),
+    ), {});
+    const full = [...html.matchAll(/class="field [^"]*\bfull" data-field="([^"]+)"/g)].map(match => match[1]);
+    assert.deepEqual(full, [prefix + 'enabled', prefix + 'prompt']);
+  }
+});
 test('forms: scalar hints link to controls and nested arrays have legends with unique IDs', () => {
   const h = harness('forms'); h.U.state.data = { models: [] };
   const html = h.U.forms.html({
@@ -626,6 +646,26 @@ test('tag control: IME stays intact, Enter commits unique tags, limits preserve 
   assert.deepEqual([...h.U.formControls.read(control)], ['自拍', '画', '重绘']);
 });
 
+test('host task groups stay distinct from model names across all model selectors', () => {
+  const h = harness('forms');
+  h.U.state.data = { llm_tasks: ['planner', 'replyer', 'vlm', 'fast_model', 'utils', 'new_group'] };
+  for (const key of ['prompt_review_model', 'image_review_model', 'prompt_rewrite_model', 'material_model']) {
+    const html = h.U.formControls.scalar(key, {}, 'task:fast_model', key);
+    assert.match(html, /value="task:fast_model" selected>fast_model（快速模型）/);
+    assert.match(html, /value="task:utils"/);
+    assert.match(html, /value="task:new_group"/);
+    const concrete = h.U.formControls.scalar(key, {}, 'model:utils', key);
+    assert.match(concrete, /value="__workspace_custom__" selected>/);
+    assert.match(concrete, /data-custom-value[^>]*value="utils"/);
+    const removed = h.U.formControls.scalar(key, {}, 'task:removed', key);
+    assert.match(removed, /value="task:removed" selected>removed（当前未列出）/);
+  }
+  h.U.state.data.llm_tasks = [];
+  const retained = h.U.formControls.scalar('image_review_model', {}, 'task:fast_model', 'img');
+  assert.match(retained, /value="task:fast_model" selected>fast_model（未获取任务组）/);
+  assert.doesNotMatch(retained, /value="task:utils"/);
+});
+
 test('recognition model control distinguishes the default task from a concrete model with the same name', () => {
   const h = harness('forms'), control = { dataset: { control: 'llm-model' } };
   const alias = h.U.formControls.scalar('material_model', {}, 'task:vlm', 'material-model');
@@ -672,6 +712,25 @@ const taskSnapshot = (id, extra = {}) => ({ task_id: id, images: [], status: 'ru
   message: id, model: 'model', ...extra });
 const taskList = active => ({ counts: { pending: 0, running: active, completed: 0, failed: 0, rejected: 0 },
   items: [], total: 0, page_size: 20 });
+test('studio: changing modes preserves the current preview and its polling timer', async () => {
+  const h = fifoController();
+  h.U.state.lastTask = 'current';
+  const opening = h.U.views.studio();
+  await flush();
+  h.calls[0].resolve(taskSnapshot('current'));
+  await opening;
+  const [timer] = h.timers.keys();
+  assert.ok(timer);
+  const preview = h.get('#studio-result').innerHTML;
+  h.context.getComputedStyle = () => ({ transform: 'none' });
+  h.get('#mode-edit').onclick();
+  await flush();
+  assert.equal(h.errors.length, 0);
+  assert.match(h.get('.studio-controls').innerHTML, /data-mode="edit_image"/);
+  assert.equal(h.get('#studio-result').innerHTML, preview);
+  assert.ok(h.timers.has(timer));
+  assert.equal(h.calls.length, 1);
+});
 test('studio: disabled reference controls do not recover stale draft selections', async () => {
   const h = fifoController();
   await h.U.views.studio();

@@ -96,9 +96,10 @@
               .filter(Boolean)
               .join(" "),
             description = hint ? ` aria-describedby="${id}-hint"` : "";
-          let control = U.formControls.scalar(key, meta, value, id, options);
-          if (control)
-            control = control.replace(`id="${id}"`, `id="${id}"${description}`);
+          const custom = U.formControls.scalar(key, meta, value, id, options);
+          let control;
+          if (custom)
+            control = custom.replace(`id="${id}"`, `id="${id}"${description}`);
           else if (meta.type === "array") {
             const keyvalue = /extra_parameters|overrides/.test(key);
             control = `<div data-array="${e(key)}" data-object="${meta.item_type === "object"}" data-keyvalue="${keyvalue}">${(value || []).map((item, index) => (meta.item_type === "object" ? objectRow(meta, item, index) : U.formCollections.row(key, item, options) || row(item, keyvalue, key === "fallback_models"))).join("")}<button type="button" class="button secondary compact" data-add-array>${icon("plus")}添加${meta.item_type === "object" ? "项目" : key === "model_size_overrides" || key === "model_endpoint_overrides" ? "模型覆盖" : key.includes("extra_parameters") ? "参数" : "一项"}</button></div>`;
@@ -111,7 +112,7 @@
             meta.type === "array" ||
             meta.type === "boolean" ||
             meta.multiple ||
-            multiline(key, meta);
+            (!custom && meta.type === "string" && multiline(key, meta));
           const array = meta.type === "array",
             tag = array || meta.multiple ? "fieldset" : "div",
             label = e(localized(meta, "label") || key);

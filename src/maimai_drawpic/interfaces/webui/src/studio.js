@@ -10,6 +10,7 @@
   // Unconfirmed immutable snapshots belong to requests, never to a DOM button.
   const submissions = new Map();
   const draft = {};
+  const expanded = new Set();
   const streamCatalog = new Map();
   function streamOptions(platform) {
     const streams = streamCatalog.get(platform);
@@ -149,10 +150,13 @@
     try {
       const result = await call("action", "submit", { request_json: entry.json });
       if (submissions.get(entry.signature) === entry) submissions.delete(entry.signature);
-      if (state.requestId === entry.id) state.requestId = null;
+      const currentRequest = state.requestId === entry.id;
+      if (currentRequest) state.requestId = null;
       // An older receipt cannot replace the task selected by a newer submission.
       if (version === submissionVersion) {
         state.lastTask = result.task_id;
+        if (currentRequest && state.view === "studio" && window.matchMedia?.("(max-width: 950px)").matches)
+          U.motion.reveal($(".studio-preview"));
         await updateResult();
       }
       toast("绘图任务已提交");
@@ -162,8 +166,10 @@
     }
   }
   U.views.studio = async (transition = null) => {
-    clearTimeout(pollTimer);
-    resultVersion++;
+    if (!transition) {
+      clearTimeout(pollTimer);
+      resultVersion++;
+    }
     if (!state.data.models.length) {
       const configured = state.data.providers.length > 0;
       $("#workspace-content").innerHTML = U.empty(
@@ -195,11 +201,38 @@
           <button type="button" class="button ghost compact" id="studio-references">管理预设参考 ${icon("arrow")}</button>
         </div>
       </details>` : "";
-    $("#workspace-content").innerHTML = `
-      <div class="studio-grid">
-        <section class="panel studio-controls" aria-label="绘图设置">
-          <div class="studio-heading"><div><span class="section-kicker">创作设置</span><h2>绘图设置</h2></div>${icon("sparkles")}</div>
-          <div class="mode-switch" data-mode="${mode}" role="group" aria-label="绘图模式"><span class="mode-indicator" aria-hidden="true"></span><button id="mode-draw" aria-pressed="${mode === "draw"}" class="${mode === "draw" ? "active" : ""}">文生图</button><button id="mode-edit" aria-pressed="${mode === "edit_image"}" class="${mode === "edit_image" ? "active" : ""}">图生图</button></div>
+    if (!transition) {
+      $("#workspace-content").innerHTML = `
+        <div class="studio-grid">
+          <section class="panel studio-controls" aria-label="绘图设置"></section>
+          <aside class="studio-preview" aria-label="绘图结果">
+            <section class="panel studio-canvas-panel">
+              <div class="panel-header">
+                <h2>创作结果</h2>
+                <button type="button" class="button ghost compact" id="studio-tasks">全部任务 ${icon("arrow")}</button>
+              </div>
+              <div id="studio-submissions" aria-live="polite"></div>
+              <div id="studio-result">
+                <div class="placeholder-art studio-empty">
+                  <div class="empty-canvas" aria-hidden="true">
+                    <svg viewBox="0 0 112 88" fill="none">
+                      <rect width="112" height="88" rx="5" fill="var(--accent-soft)"/>
+                      <circle cx="76" cy="26" r="12" fill="currentColor" opacity=".65"/>
+                      <path d="M0 60 26 35Q30 31 34 35L88 88H5Q0 88 0 83Z" fill="currentColor" opacity=".2"/>
+                      <path d="M0 75Q32 48 56 61T112 53V83Q112 88 107 88H5Q0 88 0 83Z" fill="currentColor" opacity=".42"/>
+                    </svg>
+                    ${icon("sparkles")}
+                  </div>
+                  <span>作品将在这里显示</span>
+                </div>
+              </div>
+            </section>
+          </aside>
+        </div>`;
+      $("#studio-tasks").onclick = () => U.navigate("tasks");
+    }
+    $(".studio-controls").innerHTML = `
+          <div class="mode-switch" data-mode="${mode}" role="group" aria-label="绘图模式"><span class="mode-indicator" aria-hidden="true"></span><button id="mode-draw" aria-pressed="${mode === "draw"}" class="${mode === "draw" ? "active" : ""}">${icon("pen")}文生图</button><button id="mode-edit" aria-pressed="${mode === "edit_image"}" class="${mode === "edit_image" ? "active" : ""}">${icon("images")}图生图</button></div>
           <form id="draw-form">
             <div class="field prompt-field"><div class="studio-label"><label for="draw-prompt">${mode === "draw" ? "画面描述" : "希望怎样修改画面？"}</label><span class="label-optional">主体 · 环境 · 光线</span></div><textarea id="draw-prompt" class="prompt-input" maxlength="16000" required placeholder="${mode === "draw" ? "例如：橘猫坐在窗边，午后阳光落在木地板上，柔和的水彩质感。" : "例如：保留人物和姿态，把背景换成傍晚的海边，使用柔和暖光。"}"></textarea></div>
             <div class="studio-models">
@@ -211,12 +244,15 @@
             <details class="control-disclosure" id="negative-options"><summary><span>${icon("sliders")}反向提示词</span><span class="disclosure-note">可选 ${icon("chevron")}</span></summary><div class="disclosure-body"><div class="field"><label for="draw-negative">不希望出现的内容</label><textarea id="draw-negative" rows="3" maxlength="16000" placeholder="例如：模糊、水印、过度曝光"></textarea></div></div></details>
             <section class="studio-delivery"><div class="field"><label for="draw-delivery">结果处理</label><select id="draw-delivery"><option value="web">仅在工作台查看</option><option value="chat">同时发送到聊天</option></select></div><div id="delivery-fields" hidden><div class="field-row"><div class="field"><label for="chat-platform">聊天平台</label><input id="chat-platform" value="qq" maxlength="80"></div><div class="field stream-load"><button type="button" id="load-streams" class="button secondary wide">加载会话</button></div></div><div class="field"><label for="draw-stream">发送到</label><select id="draw-stream"><option value="">请先加载会话</option></select><p class="hint">发送到聊天时沿用该会话额度；仅在工作台查看不占聊天额度。</p></div></div></section>
             <div class="sticky-save studio-submit"><span class="hint">Ctrl / ⌘ + Enter</span><button type="submit" class="button" id="start-drawing">${icon("sparkles")}开始绘图</button></div>
-          </form>
-        </section>
-        <aside class="studio-preview" aria-label="绘图结果">
-          <section class="panel studio-canvas-panel"><div class="panel-header"><div><h2>创作结果</h2></div><button type="button" class="button ghost compact" id="studio-tasks">全部任务 ${icon("arrow")}</button></div><div id="studio-submissions" aria-live="polite"></div><div id="studio-result"><div class="placeholder-art studio-empty"><div class="empty-canvas" aria-hidden="true">${icon("images")}<span></span></div><span>暂无结果</span></div></div></section>
-        </aside>
-      </div>`;
+          </form>`;
+    for (const group of document.querySelectorAll("#draw-form details[id]")) {
+      group.open = expanded.has(group.id);
+      group.ontoggle = () => {
+        if (!group.isConnected) return;
+        if (group.open) expanded.add(group.id);
+        else expanded.delete(group.id);
+      };
+    }
     $("#draw-stream").innerHTML = streamOptions((draft["chat-platform"] ?? $("#chat-platform").value).trim());
     for (const [id, value] of Object.entries(draft)) {
       const input = $("#" + id);
@@ -240,7 +276,10 @@
     $("#mode-draw").onclick = () => changeMode("draw");
     $("#mode-edit").onclick = () => changeMode("edit_image");
     U.motion.segmented($(".mode-switch"), transition?.transform);
-    if (transition) U.motion.enter($("#draw-form"), 3);
+    if (transition) {
+      $(".mode-switch [aria-pressed=true]").focus({ preventScroll: true });
+      U.motion.enter($("#draw-form"), 3);
+    }
     $("#draw-delivery").onchange = () => {
       $("#delivery-fields").hidden = $("#draw-delivery").value !== "chat";
     };
@@ -254,7 +293,6 @@
       $("#reference-self").onchange = updateTags;
       updateTags();
     }
-    $("#studio-tasks").onclick = () => U.navigate("tasks");
     const describePreset = () => {
       const selected = state.data.presets.find(item => item.name === $("#draw-style").value);
       $("#studio-preset-description").textContent = selected?.description || "";
@@ -344,6 +382,6 @@
       });
     };
     renderSubmissions();
-    if (state.lastTask) await updateResult();
+    if (!transition && state.lastTask) await updateResult();
   };
 })();

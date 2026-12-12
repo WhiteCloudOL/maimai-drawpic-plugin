@@ -125,8 +125,10 @@
       }
       for (const panel of form.children)
         panel.hidden = panel.dataset.settingsPanel !== name;
+      U.motion.segmented($(".settings-tabs"));
       if (changed) U.motion.enter($(`#settings-panel-${name}`, form));
-      if (reveal) $("#settings-heading").scrollIntoView({ block: "start", behavior: "instant" });
+      const layout = $(".settings-layout");
+      if (reveal && layout.getBoundingClientRect().top < 0) U.motion.reveal(layout);
     }
     const tabs = [...document.querySelectorAll("[data-section]")];
     for (const [index, tab] of tabs.entries()) {

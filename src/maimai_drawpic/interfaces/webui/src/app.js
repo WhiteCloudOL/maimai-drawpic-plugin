@@ -1,6 +1,10 @@
 (() => {
   "use strict";
   const paths = {
+    tasks:
+      '<rect x="4" y="5" width="16" height="16" rx="3"/><rect x="9" y="3" width="6" height="4" rx="1" fill="var(--surface)"/><path d="M8 12h8m-8 4h5"/>',
+    pen:
+      '<path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4m-5 11h8"/>',
     sparkles:
       '<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/><path d="m20 2 .7 1.3L22 4l-1.3.7L20 6l-.7-1.3L18 4l1.3-.7Z"/>',
     images:
@@ -104,11 +108,13 @@
   }
   async function buttonAction(button, operation) {
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
     try {
       return await operation();
     } catch (err) {
       error(err);
     } finally {
+      button.removeAttribute("aria-busy");
       if (button.isConnected) button.disabled = false;
     }
   }

@@ -10,6 +10,9 @@
     }
   });
   const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function reveal(element) {
+    element.scrollIntoView({ block: "start", behavior: reduced() ? "instant" : "smooth" });
+  }
   function enter(element, distance = 5) {
     effects.get(element)?.cancel();
     if (reduced()) return;
@@ -32,7 +35,7 @@
       if (!indicator.isConnected) root.prepend(indicator);
       root.classList.add("motion-segmented");
       const position = () => {
-        const active = root.querySelector('[aria-pressed="true"]');
+        const active = root.querySelector('[aria-pressed="true"], [aria-selected="true"]');
         if (!active || !root.offsetWidth) return;
         indicator.style.width = `${active.offsetWidth}px`;
         indicator.style.height = `${active.offsetHeight}px`;
@@ -50,5 +53,5 @@
       { transform: fromTransform }, { transform: controller.indicator.style.transform },
     ], { duration: 320, easing });
   }
-  U.motion = { enter, loading, segmented };
+  U.motion = { enter, loading, segmented, reveal };
 })();

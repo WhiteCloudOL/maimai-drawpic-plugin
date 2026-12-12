@@ -153,6 +153,7 @@ svg {
   position: sticky;
   top: 0;
   height: 100vh;
+  overflow-y: auto;
 }
 .brand {
   display: flex;
@@ -234,7 +235,7 @@ svg {
   background: var(--accent);
 }
 main {
-  padding: 36px 40px 20px;
+  padding: 26px 36px 20px;
   min-width: 0;
   max-width: 1560px;
   width: 100%;
@@ -246,7 +247,7 @@ main {
   justify-content: space-between;
   gap: 24px;
   align-items: center;
-  margin-bottom: 30px;
+  margin-bottom: 20px;
 }
 .eyebrow {
   font-size: 10px;
@@ -375,7 +376,12 @@ footer {
     color 160ms ease,
     background-color 160ms ease,
     border-color 160ms ease,
+    scale 140ms ease,
     box-shadow 160ms ease;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .button:enabled:active, .icon-button:enabled:active { scale: .97; }
+  #refresh[aria-busy="true"] svg { animation: spin .8s linear infinite; }
 }
 .muted,
 .hint {
@@ -446,9 +452,13 @@ footer {
   padding: 4px;
   border-radius: 10px;
   gap: 4px;
-  margin-bottom: 23px;
+  margin-bottom: 18px;
 }
 .mode-switch button {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 7px;
   flex: 1;
   min-height: 38px;
   border: 0;
@@ -456,11 +466,8 @@ footer {
   color: var(--muted);
   border-radius: 8px;
 }
-.mode-switch button.active {
-  background: var(--surface);
-  color: var(--text);
-  box-shadow: 0 2px 5px #00000008;
-}
+.mode-switch button svg { width: 17px; height: 17px; }
+.mode-switch button.active { color: var(--accent); font-weight: 600; }
 .field {
   margin-bottom: 19px;
   min-width: 0;
@@ -732,11 +739,6 @@ footer {
 textarea {
   resize: vertical;
   min-height: 96px;
-}
-.prompt-input {
-  min-height: 220px !important;
-  font-size: 15px;
-  line-height: 1.9 !important;
 }
 .field-row,
 .form-grid {
@@ -1546,16 +1548,19 @@ dialog::backdrop {
   }
 }
 @media (max-width: 860px) {
+  html { scroll-padding-top: 76px; }
   .shell {
     display: block;
   }
   .sidebar {
-    position: static;
+    top: -48px;
+    z-index: 4;
     height: auto;
+    overflow: visible;
     border-right: 0;
     border-bottom: 1px solid var(--line);
-    padding: 16px 20px;
-    gap: 12px;
+    padding: 12px 16px 8px;
+    gap: 10px;
   }
   .brand small,
   .nav-caption,
@@ -1570,25 +1575,11 @@ dialog::backdrop {
     height: 32px;
     border-radius: 10px;
   }
-  #navigation {
-    display: flex;
-    gap: 5px;
-    overflow-x: auto;
-  }
-  .nav-item {
-    width: auto;
-    white-space: nowrap;
-    padding: 9px 12px;
-    font-size: 12px;
-    margin: 0;
-  }
   .nav-item svg {
     width: 16px;
     height: 16px;
   }
 
-}
-@media (max-width: 640px) {
   #navigation {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
@@ -1599,10 +1590,12 @@ dialog::backdrop {
     position: relative;
     flex-direction: column;
     justify-content: center;
-    gap: 5px;
+    gap: 3px;
+    margin: 0;
     min-width: 0;
-    padding: 9px 2px;
-    font-size: 11px;
+    white-space: nowrap;
+    padding: 8px 2px;
+    font-size: 12px;
   }
   .nav-count {
     position: absolute;
@@ -1611,6 +1604,9 @@ dialog::backdrop {
     margin: 0;
     font-size: 9px;
   }
+}
+@media (max-width: 640px) {
+  html:has(.settings-layout) { scroll-padding-bottom: calc(80px + env(safe-area-inset-bottom, 0px)); }
   #task-search .actions,
   #log-filter .actions {
     display: grid;
@@ -1630,11 +1626,11 @@ dialog::backdrop {
     min-width: 0;
   }
   main {
-    padding: 24px 16px 18px;
+    padding: 16px 14px 18px;
   }
   .page-header {
     gap: 10px;
-    margin-bottom: 22px;
+    margin-bottom: 14px;
   }
   h1 {
     font-size: 23px;
@@ -1690,9 +1686,6 @@ dialog::backdrop {
   .keyvalue-row input {
     padding: 9px 7px !important;
   }
-  .prompt-input {
-    min-height: 180px !important;
-  }
   footer {
     font-size: 10px;
   }
@@ -1702,9 +1695,6 @@ dialog::backdrop {
   }
   .field.full {
     grid-column: auto;
-  }
-  .sidebar {
-    padding: 14px 16px;
   }
 }
 @media (prefers-reduced-motion: reduce) {
@@ -1993,29 +1983,6 @@ dialog::backdrop {
 #navigation.navigation-ready .nav-item.active {
   background: transparent;
 }
-.mode-switch {
-  position: relative;
-  isolation: isolate;
-}
-.mode-switch .mode-indicator {
-  position: absolute;
-  left: 4px;
-  top: 4px;
-  bottom: 4px;
-  width: calc(50% - 4px);
-  background: var(--surface);
-  border-radius: 8px;
-  box-shadow: 0 2px 8px #00000008;
-  pointer-events: none;
-  z-index: -1;
-}
-.mode-switch[data-mode="edit_image"] .mode-indicator {
-  transform: translateX(100%);
-}
-.mode-switch button.active {
-  background: transparent;
-  box-shadow: none;
-}
 @media (prefers-reduced-motion: reduce) {
   #navigation-indicator {
     transition: none;
@@ -2023,19 +1990,14 @@ dialog::backdrop {
 }
 
 /* Creation: a focused editor beside a persistent result canvas. */
-.section-kicker { display: block; margin-bottom: 4px; color: var(--muted); font-size: 11px; letter-spacing: .08em; }
 .studio-grid { display: grid; grid-template-columns: minmax(330px, .95fr) minmax(0, 1.25fr); gap: 24px; align-items: start; }
-.studio-controls { padding: 26px; }
-.studio-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 22px; }
-.studio-heading > svg { width: 30px; height: 30px; color: var(--accent); stroke-width: 1.2; }
-.studio-heading h2 { font-size: 19px; }
+.studio-controls { padding: 22px 24px; min-width: 0; }
 .studio-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .studio-label label { font-weight: 600; }
 .studio-label .button { min-height: 26px; padding: 0 2px; font-size: 12px; }
 .label-optional { color: var(--muted); font-size: 11px; font-weight: 400; }
-.prompt-field textarea.prompt-input { min-height: 172px; padding: 16px; font-size: 14px; line-height: 1.9; border-radius: 13px; background: var(--bg); }
-.studio-models { padding: 4px 0 0; }
-.studio-models .field { margin-bottom: 17px; }
+.prompt-field textarea.prompt-input { min-height: clamp(116px, 17vh, 200px); padding: 14px; font-size: 14px; line-height: 1.75; border-radius: 12px; background: var(--bg); }
+.prompt-field, .studio-models .field { margin-bottom: 14px; }
 .studio-source { margin: 24px 0; }
 .studio-source .upload-zone { display: flex; align-items: center; gap: 12px; padding: 18px 14px; margin-top: 10px; text-align: left; border-radius: 12px; background: var(--bg); }
 .studio-source .upload-zone > svg { width: 25px; height: 25px; margin: 0; }
@@ -2043,35 +2005,58 @@ dialog::backdrop {
 .studio-source .upload-zone strong { display: block; font-size: 12px; font-weight: 550; }
 .studio-source .upload-zone small { display: block; color: var(--muted); font-size: 10px; }
 .control-disclosure { border-top: 1px solid var(--line); }
-.control-disclosure > summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 16px 0; cursor: pointer; list-style: none; font-weight: 550; }
+.control-disclosure > summary { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 12px 0; cursor: pointer; list-style: none; font-weight: 550; }
 .control-disclosure > summary > span { display: flex; align-items: center; gap: 8px; }
 .control-disclosure summary svg { width: 16px; height: 16px; color: var(--muted); }
 .disclosure-note { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; font-weight: 400; }
 .control-disclosure[open] > summary .disclosure-note > svg, .settings-disclosure[open] > summary > svg { transform: rotate(180deg); }
+.disclosure-note > svg, .settings-disclosure > summary > svg { transition: transform 180ms ease; }
+@supports (interpolate-size: allow-keywords) {
+  :is(.control-disclosure, .settings-disclosure, .preset-advanced)::details-content {
+    interpolate-size: allow-keywords;
+    height: 0;
+    overflow: clip;
+    transition: height 200ms ease, content-visibility 200ms allow-discrete;
+  }
+  :is(.control-disclosure, .settings-disclosure, .preset-advanced)[open]::details-content { height: auto; }
+}
 .control-disclosure > summary::-webkit-details-marker, .settings-disclosure > summary::-webkit-details-marker, .preset-advanced > summary::-webkit-details-marker { display: none; }
 .disclosure-body { padding: 2px 0 18px; }
 .reference-source-option strong { display: block; font-size: 12px; font-weight: 550; }
 .reference-source-option small { display: block; font-size: 11px; color: var(--muted); }
 .reference-source-option { border-top: 1px solid var(--line); }
-.studio-delivery { border-top: 1px solid var(--line); padding-top: 18px; }
+.studio-delivery { border-top: 1px solid var(--line); padding-top: 12px; }
 .studio-delivery > .field { margin-bottom: 0; }
 #delivery-fields { margin-top: 16px; }
 .stream-load { display: flex; align-items: end; }
-.studio-submit { position: sticky; bottom: 12px; padding: 16px 0 0; background: var(--surface); margin-top: 22px; gap: 12px; }
+.studio-submit { padding-top: 16px; margin-top: 16px; gap: 12px; }
 .studio-submit .hint { font-size: 11px; line-height: 1.6; }
 .studio-submit > .button { min-height: 46px; padding-inline: 24px; border-radius: 11px; }
-.studio-preview { position: sticky; top: 24px; min-width: 0; }
-.studio-canvas-panel { padding: 26px; }
+.studio-preview { position: sticky; top: 20px; min-width: 0; }
+.studio-canvas-panel { padding: 22px 24px; }
 .studio-canvas-panel .panel-header h2 { font-size: 18px; }
 .studio-canvas-panel .panel-header { margin-bottom: 20px; }
-.studio-empty.placeholder-art { aspect-ratio: auto; min-height: 470px; gap: 14px; padding: 32px 20px; border: 1px dashed var(--line); background: var(--bg); color: var(--text); }
-.empty-canvas { display: grid; place-items: center; width: 110px; height: 125px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 12px; background: var(--surface); box-shadow: 8px 8px 0 var(--soft); transform: rotate(-5deg); }
-.empty-canvas svg { width: 36px; height: 36px; color: var(--accent); }
-.empty-canvas span { display: none; }
-.studio-empty > span { font-size: 15px; font-weight: 550; }
-.studio-empty small { max-width: 260px; }
-.studio-canvas-note { display: flex; justify-content: center; align-items: center; gap: 6px; margin-top: 18px; color: var(--muted); font-size: 11px; }
-.studio-canvas-note svg { width: 14px; height: 14px; }
+.studio-empty.placeholder-art {
+  aspect-ratio: auto;
+  min-height: 470px;
+  gap: 30px;
+  padding: 32px 20px;
+  border: 1px dashed var(--line);
+  background: radial-gradient(ellipse at center, var(--bg) 12%, transparent 72%),
+    radial-gradient(var(--line) .8px, transparent 1px) center / 18px 18px var(--bg);
+  color: var(--muted);
+}
+.empty-canvas { position: relative; color: var(--accent); transform: rotate(-6deg); }
+.empty-canvas::before, .empty-canvas > svg:first-child { display: block; width: 130px; height: 114px; padding: 9px 9px 17px; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 8px 24px #3423250d; }
+.empty-canvas::before { content: ""; position: absolute; transform: translate(7px,-4px) rotate(14deg); z-index: -1; box-sizing: border-box; }
+.empty-canvas > svg:first-child { stroke: none; }
+.empty-canvas > svg:last-child { position: absolute; top: -18px; right: -40px; width: 30px; height: 30px; stroke-width: 1.4; }
+@media (min-width: 951px) {
+  .studio-grid:has(#mode-draw.active) .studio-preview:has(.studio-empty) { align-self: stretch; }
+  .studio-canvas-panel:has(.studio-empty) { display: flex; flex-direction: column; height: 100%; }
+  #studio-result:has(.studio-empty) { display: flex; flex: 1; }
+  .studio-empty { flex: 1; }
+}
 #studio-result .preview-image { max-height: min(65vh, 680px); min-height: 240px; padding: 12px; }
 #studio-result .result-meta { margin-top: 14px; }
 #studio-submissions:not(:empty) { border: 1px solid var(--line); border-radius: 10px; padding: 12px; margin-bottom: 16px; }
@@ -2081,7 +2066,7 @@ dialog::backdrop {
 .settings-workspace, #settings-form, #settings-form > section { min-width: 0; }
 .settings-tabs { position: sticky; top: 24px; display: flex; flex-direction: column; gap: 4px; padding: 8px 0; }
 .settings-nav-caption { padding: 0 12px; margin: 8px 0; color: var(--muted); font-size: 10px; letter-spacing: .08em; }
-.settings-nav-caption:not(:first-child) { margin-top: 22px; }
+.settings-tab + .settings-nav-caption { margin-top: 22px; }
 .settings-tab { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 11px 12px; text-align: left; border: 0; border-radius: 10px; background: transparent; color: var(--muted); font-size: 12px; }
 .settings-tab > svg { width: 17px; height: 17px; }
 .settings-tab > svg:last-child { width: 12px; height: 12px; margin-left: auto; transform: rotate(-90deg); opacity: 0; }
@@ -2178,7 +2163,7 @@ body:has(.settings-layout) #toast { bottom: 100px; }
 
 @media (max-width: 1250px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .settings-tabs { position: static; flex-direction: row; flex-wrap: wrap; gap: 6px; padding: 0 0 16px; border-bottom: 1px solid var(--line); }
+  .settings-tabs { position: relative; top: auto; flex-direction: row; flex-wrap: wrap; gap: 6px; padding: 0 0 16px; border-bottom: 1px solid var(--line); }
   .settings-nav-caption, .settings-tab > svg:last-child { display: none; }
   .settings-tab { padding: 10px 13px; }
   .studio-grid { grid-template-columns: minmax(310px, 1fr) minmax(0, 1fr); gap: 18px; }
@@ -2203,14 +2188,15 @@ body:has(.settings-layout) #toast { bottom: 100px; }
   .preset-detail-card { scroll-margin-top: 16px; }
 }
 @media (max-width: 640px) {
-  .studio-controls, .studio-canvas-panel { padding: 20px; }
-  .studio-heading h2 { font-size: 18px; }
+  .studio-controls, .studio-canvas-panel { padding: 16px; }
+  .mode-switch button { min-height: 42px; }
   .studio-models { grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .prompt-field textarea.prompt-input { min-height: 155px; }
+  .prompt-field textarea.prompt-input { min-height: 120px; }
   .studio-source .upload-zone { flex-wrap: wrap; }
   .studio-source .upload-zone > div { flex-basis: calc(100% - 40px); }
   .studio-source .upload-zone > .button { margin-left: 37px; min-height: 40px; }
-  .studio-submit { bottom: 8px; }
+  .studio-submit .hint { display: none; }
+  .studio-submit .button { width: 100%; }
   .studio-empty.placeholder-art { min-height: 300px; }
   .settings-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-bottom: 14px; }
   .settings-tab { min-height: 44px; justify-content: center; gap: 6px; padding: 9px 4px; font-size: 11px; white-space: nowrap; }
@@ -2241,12 +2227,14 @@ body:has(.settings-layout) #toast { bottom: 100px; }
   .reference-tags { font-size: 11px; }
   .reference-card-actions { gap: 4px; }
   .reference-card-actions .icon-button { min-height: 44px; min-width: 44px; }
-  .shell:has(.settings-layout) main { padding: 24px 16px calc(116px + env(safe-area-inset-bottom, 0px)); }
-  .shell:has(.settings-layout) .page-actions { left: 0; right: 0; bottom: 0; width: 100%; height: calc(104px + env(safe-area-inset-bottom, 0px)); flex-direction: row; align-items: flex-end; justify-content: flex-end; padding: 40px 36px calc(12px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--bg); gap: 64px; }
-  .shell:has(.settings-layout) .page-actions > .button { flex: 0 0 48px; height: 48px; width: 48px; min-height: 48px; }
-  .shell:has(.settings-layout) .page-actions .action-tag { top: auto; bottom: calc(100% + 8px); right: 50%; transform: translateX(50%); }
-  .shell:has(.settings-layout) .page-actions .unsaved { left: 12px; right: auto; bottom: calc(20px + env(safe-area-inset-bottom, 0px)); font-size: 11px; white-space: normal; max-width: 80px; }
-  body:has(.settings-layout) #toast { bottom: calc(116px + env(safe-area-inset-bottom, 0px)); }
+  .shell:has(.settings-layout) main { padding: 16px 14px calc(84px + env(safe-area-inset-bottom, 0px)); }
+  .shell:has(.settings-layout) .page-actions { left: 0; right: 0; bottom: 0; width: 100%; flex-direction: row; justify-content: flex-end; padding: 10px 14px calc(10px + env(safe-area-inset-bottom, 0px)); border-top: 1px solid var(--line); background: var(--surface); gap: 10px; }
+  .shell:has(.settings-layout) .page-actions > .button { height: 44px; width: 44px; min-height: 44px; border-radius: 12px; box-shadow: none; }
+  .shell:has(.settings-layout) #save-settings { width: auto; padding: 0 16px; }
+  .shell:has(.settings-layout) #save-settings .action-tag { position: static; transform: none; opacity: 1; visibility: visible; background: none; color: inherit; border: 0; box-shadow: none; padding: 0; font: inherit; }
+  .shell:has(.settings-layout) #refresh .action-tag { display: none; }
+  .shell:has(.settings-layout) .page-actions .unsaved { position: static; margin-right: auto; font-size: 11px; white-space: normal; padding: 0; background: none; }
+  body:has(.settings-layout) #toast { bottom: calc(78px + env(safe-area-inset-bottom, 0px)); }
 }
 
 
@@ -2307,11 +2295,14 @@ body:has(.settings-layout) #toast { bottom: 100px; }
 .reference-image-info > summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
 .reference-image-info > summary svg { width: 15px; height: 15px; }
 .reference-image-picker { max-width: 720px; }
-.motion-segmented { position: relative; isolation: isolate; }
+.motion-segmented { isolation: isolate; }
+.motion-segmented:not(.settings-tabs) { position: relative; }
 .motion-segmented > button { position: relative; z-index: 1; }
 .motion-segmented > button[aria-pressed="true"] { background: transparent; box-shadow: none; }
 .motion-segmented > .motion-segmented-indicator { position: absolute; z-index: 0; left: 0; top: 0; bottom: auto; pointer-events: none; border-radius: 7px; background: var(--surface); box-shadow: 0 1px 5px #34232510; transition: transform 320ms cubic-bezier(.2,.8,.2,1), width 320ms cubic-bezier(.2,.8,.2,1), height 320ms cubic-bezier(.2,.8,.2,1); }
 .motion-segmented:not(.motion-ready) > .motion-segmented-indicator { transition: none; }
+.settings-tabs.motion-segmented > .motion-segmented-indicator { background: var(--accent-soft); box-shadow: none; border-radius: 10px; }
+.settings-tabs.motion-segmented > .settings-tab.active { background: transparent; }
 #workspace-content { position: relative; }
 #workspace-content[data-page-loading]::before { content: ""; position: absolute; top: -10px; left: 0; z-index: 3; width: 30%; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: 0; pointer-events: none; animation: page-loading 1.1s ease-in-out 120ms infinite; }
 dialog[open] { animation: dialog-enter 180ms cubic-bezier(.2,.8,.2,1); }
@@ -2345,7 +2336,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
             <span data-icon="sparkles"></span>开始创作
           </button>
           <button data-view="tasks" class="nav-item">
-            <span data-icon="images"></span>绘图任务<span
+            <span data-icon="tasks"></span>绘图任务<span
               id="active-count"
               class="nav-count"
               hidden
@@ -2418,6 +2409,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
 (() => {
   "use strict";
   const paths = {
+    tasks:
+      '<rect x="4" y="5" width="16" height="16" rx="3"/><rect x="9" y="3" width="6" height="4" rx="1" fill="var(--surface)"/><path d="M8 12h8m-8 4h5"/>',
+    pen:
+      '<path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4m-5 11h8"/>',
     sparkles:
       '<path d="m12 3 2.5 6.5L21 12l-6.5 2.5L12 21l-2.5-6.5L3 12l6.5-2.5L12 3Z"/><path d="m20 2 .7 1.3L22 4l-1.3.7L20 6l-.7-1.3L18 4l1.3-.7Z"/>',
     images:
@@ -2521,11 +2516,13 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   }
   async function buttonAction(button, operation) {
     button.disabled = true;
+    button.setAttribute("aria-busy", "true");
     try {
       return await operation();
     } catch (err) {
       error(err);
     } finally {
+      button.removeAttribute("aria-busy");
       if (button.isConnected) button.disabled = false;
     }
   }
@@ -2797,6 +2794,9 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     }
   });
   const reduced = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  function reveal(element) {
+    element.scrollIntoView({ block: "start", behavior: reduced() ? "instant" : "smooth" });
+  }
   function enter(element, distance = 5) {
     effects.get(element)?.cancel();
     if (reduced()) return;
@@ -2819,7 +2819,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       if (!indicator.isConnected) root.prepend(indicator);
       root.classList.add("motion-segmented");
       const position = () => {
-        const active = root.querySelector('[aria-pressed="true"]');
+        const active = root.querySelector('[aria-pressed="true"], [aria-selected="true"]');
         if (!active || !root.offsetWidth) return;
         indicator.style.width = `${active.offsetWidth}px`;
         indicator.style.height = `${active.offsetHeight}px`;
@@ -2837,7 +2837,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       { transform: fromTransform }, { transform: controller.indicator.style.transform },
     ], { duration: 320, easing });
   }
-  U.motion = { enter, loading, segmented };
+  U.motion = { enter, loading, segmented, reveal };
 })();
 
 (() => {
@@ -3243,8 +3243,25 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     { e, $ } = U;
   let sequence = 0;
   const custom = "__workspace_custom__";
-  const llmTasks = { "task:planner": "planner（规划模型）", "task:replyer": "replyer（回复模型）", vlm: "vlm（视觉模型）" };
+  const taskLabels = {
+    vlm: "视觉模型", planner: "规划模型", replyer: "回复模型", fast_model: "快速模型",
+    utils: "通用工具", memory: "记忆模型", learner: "学习模型", emoji: "表情模型",
+  };
   const llmModelFields = new Set(["material_model", "prompt_rewrite_model", "prompt_review_model", "image_review_model"]);
+  function taskChoices(selected) {
+    const names = U.state.data?.llm_tasks || [];
+    const labels = Object.create(null);
+    for (const name of names) {
+      const key = name === "vlm" ? name : `task:${name}`;
+      labels[key] = Object.hasOwn(taskLabels, name) ? `${name}（${taskLabels[name]}）` : name;
+    }
+    // 任务组临时不可用时仍保留原值，不能在保存其他设置时把它变成具体模型。
+    if ((selected === "vlm" || selected.startsWith("task:")) && !Object.hasOwn(labels, selected)) {
+      const hint = names.length ? "当前未列出" : "未获取任务组";
+      labels[selected] = `${selected.replace(/^task:/, "")}（${hint}）`;
+    }
+    return labels;
+  }
   function optionsHTML(choices, selected, labels = {}) {
     return choices
       .map(
@@ -3324,6 +3341,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     if (llmModelFields.has(key)) {
       if (value === "task:vlm") value = "vlm";
       if (key !== "material_model" && ["planner", "replyer"].includes(value)) value = `task:${value}`;
+      const llmTasks = taskChoices(value);
       return choice(value.replace(/^model:/, ""), Object.keys(llmTasks), {
         id, label: meta.label, labels: llmTasks, forceCustom: !Object.hasOwn(llmTasks, value),
         placeholder: "填写 MaiBot 中配置的模型名称", customLabel: "指定模型…" }).replace(
@@ -3756,9 +3774,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
               .filter(Boolean)
               .join(" "),
             description = hint ? ` aria-describedby="${id}-hint"` : "";
-          let control = U.formControls.scalar(key, meta, value, id, options);
-          if (control)
-            control = control.replace(`id="${id}"`, `id="${id}"${description}`);
+          const custom = U.formControls.scalar(key, meta, value, id, options);
+          let control;
+          if (custom)
+            control = custom.replace(`id="${id}"`, `id="${id}"${description}`);
           else if (meta.type === "array") {
             const keyvalue = /extra_parameters|overrides/.test(key);
             control = `<div data-array="${e(key)}" data-object="${meta.item_type === "object"}" data-keyvalue="${keyvalue}">${(value || []).map((item, index) => (meta.item_type === "object" ? objectRow(meta, item, index) : U.formCollections.row(key, item, options) || row(item, keyvalue, key === "fallback_models"))).join("")}<button type="button" class="button secondary compact" data-add-array>${icon("plus")}添加${meta.item_type === "object" ? "项目" : key === "model_size_overrides" || key === "model_endpoint_overrides" ? "模型覆盖" : key.includes("extra_parameters") ? "参数" : "一项"}</button></div>`;
@@ -3771,7 +3790,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
             meta.type === "array" ||
             meta.type === "boolean" ||
             meta.multiple ||
-            multiline(key, meta);
+            (!custom && meta.type === "string" && multiline(key, meta));
           const array = meta.type === "array",
             tag = array || meta.multiple ? "fieldset" : "div",
             label = e(localized(meta, "label") || key);
@@ -4965,6 +4984,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   // Unconfirmed immutable snapshots belong to requests, never to a DOM button.
   const submissions = new Map();
   const draft = {};
+  const expanded = new Set();
   const streamCatalog = new Map();
   function streamOptions(platform) {
     const streams = streamCatalog.get(platform);
@@ -5104,10 +5124,13 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     try {
       const result = await call("action", "submit", { request_json: entry.json });
       if (submissions.get(entry.signature) === entry) submissions.delete(entry.signature);
-      if (state.requestId === entry.id) state.requestId = null;
+      const currentRequest = state.requestId === entry.id;
+      if (currentRequest) state.requestId = null;
       // An older receipt cannot replace the task selected by a newer submission.
       if (version === submissionVersion) {
         state.lastTask = result.task_id;
+        if (currentRequest && state.view === "studio" && window.matchMedia?.("(max-width: 950px)").matches)
+          U.motion.reveal($(".studio-preview"));
         await updateResult();
       }
       toast("绘图任务已提交");
@@ -5117,8 +5140,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     }
   }
   U.views.studio = async (transition = null) => {
-    clearTimeout(pollTimer);
-    resultVersion++;
+    if (!transition) {
+      clearTimeout(pollTimer);
+      resultVersion++;
+    }
     if (!state.data.models.length) {
       const configured = state.data.providers.length > 0;
       $("#workspace-content").innerHTML = U.empty(
@@ -5150,11 +5175,38 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
           <button type="button" class="button ghost compact" id="studio-references">管理预设参考 ${icon("arrow")}</button>
         </div>
       </details>` : "";
-    $("#workspace-content").innerHTML = `
-      <div class="studio-grid">
-        <section class="panel studio-controls" aria-label="绘图设置">
-          <div class="studio-heading"><div><span class="section-kicker">创作设置</span><h2>绘图设置</h2></div>${icon("sparkles")}</div>
-          <div class="mode-switch" data-mode="${mode}" role="group" aria-label="绘图模式"><span class="mode-indicator" aria-hidden="true"></span><button id="mode-draw" aria-pressed="${mode === "draw"}" class="${mode === "draw" ? "active" : ""}">文生图</button><button id="mode-edit" aria-pressed="${mode === "edit_image"}" class="${mode === "edit_image" ? "active" : ""}">图生图</button></div>
+    if (!transition) {
+      $("#workspace-content").innerHTML = `
+        <div class="studio-grid">
+          <section class="panel studio-controls" aria-label="绘图设置"></section>
+          <aside class="studio-preview" aria-label="绘图结果">
+            <section class="panel studio-canvas-panel">
+              <div class="panel-header">
+                <h2>创作结果</h2>
+                <button type="button" class="button ghost compact" id="studio-tasks">全部任务 ${icon("arrow")}</button>
+              </div>
+              <div id="studio-submissions" aria-live="polite"></div>
+              <div id="studio-result">
+                <div class="placeholder-art studio-empty">
+                  <div class="empty-canvas" aria-hidden="true">
+                    <svg viewBox="0 0 112 88" fill="none">
+                      <rect width="112" height="88" rx="5" fill="var(--accent-soft)"/>
+                      <circle cx="76" cy="26" r="12" fill="currentColor" opacity=".65"/>
+                      <path d="M0 60 26 35Q30 31 34 35L88 88H5Q0 88 0 83Z" fill="currentColor" opacity=".2"/>
+                      <path d="M0 75Q32 48 56 61T112 53V83Q112 88 107 88H5Q0 88 0 83Z" fill="currentColor" opacity=".42"/>
+                    </svg>
+                    ${icon("sparkles")}
+                  </div>
+                  <span>作品将在这里显示</span>
+                </div>
+              </div>
+            </section>
+          </aside>
+        </div>`;
+      $("#studio-tasks").onclick = () => U.navigate("tasks");
+    }
+    $(".studio-controls").innerHTML = `
+          <div class="mode-switch" data-mode="${mode}" role="group" aria-label="绘图模式"><span class="mode-indicator" aria-hidden="true"></span><button id="mode-draw" aria-pressed="${mode === "draw"}" class="${mode === "draw" ? "active" : ""}">${icon("pen")}文生图</button><button id="mode-edit" aria-pressed="${mode === "edit_image"}" class="${mode === "edit_image" ? "active" : ""}">${icon("images")}图生图</button></div>
           <form id="draw-form">
             <div class="field prompt-field"><div class="studio-label"><label for="draw-prompt">${mode === "draw" ? "画面描述" : "希望怎样修改画面？"}</label><span class="label-optional">主体 · 环境 · 光线</span></div><textarea id="draw-prompt" class="prompt-input" maxlength="16000" required placeholder="${mode === "draw" ? "例如：橘猫坐在窗边，午后阳光落在木地板上，柔和的水彩质感。" : "例如：保留人物和姿态，把背景换成傍晚的海边，使用柔和暖光。"}"></textarea></div>
             <div class="studio-models">
@@ -5166,12 +5218,15 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
             <details class="control-disclosure" id="negative-options"><summary><span>${icon("sliders")}反向提示词</span><span class="disclosure-note">可选 ${icon("chevron")}</span></summary><div class="disclosure-body"><div class="field"><label for="draw-negative">不希望出现的内容</label><textarea id="draw-negative" rows="3" maxlength="16000" placeholder="例如：模糊、水印、过度曝光"></textarea></div></div></details>
             <section class="studio-delivery"><div class="field"><label for="draw-delivery">结果处理</label><select id="draw-delivery"><option value="web">仅在工作台查看</option><option value="chat">同时发送到聊天</option></select></div><div id="delivery-fields" hidden><div class="field-row"><div class="field"><label for="chat-platform">聊天平台</label><input id="chat-platform" value="qq" maxlength="80"></div><div class="field stream-load"><button type="button" id="load-streams" class="button secondary wide">加载会话</button></div></div><div class="field"><label for="draw-stream">发送到</label><select id="draw-stream"><option value="">请先加载会话</option></select><p class="hint">发送到聊天时沿用该会话额度；仅在工作台查看不占聊天额度。</p></div></div></section>
             <div class="sticky-save studio-submit"><span class="hint">Ctrl / ⌘ + Enter</span><button type="submit" class="button" id="start-drawing">${icon("sparkles")}开始绘图</button></div>
-          </form>
-        </section>
-        <aside class="studio-preview" aria-label="绘图结果">
-          <section class="panel studio-canvas-panel"><div class="panel-header"><div><h2>创作结果</h2></div><button type="button" class="button ghost compact" id="studio-tasks">全部任务 ${icon("arrow")}</button></div><div id="studio-submissions" aria-live="polite"></div><div id="studio-result"><div class="placeholder-art studio-empty"><div class="empty-canvas" aria-hidden="true">${icon("images")}<span></span></div><span>暂无结果</span></div></div></section>
-        </aside>
-      </div>`;
+          </form>`;
+    for (const group of document.querySelectorAll("#draw-form details[id]")) {
+      group.open = expanded.has(group.id);
+      group.ontoggle = () => {
+        if (!group.isConnected) return;
+        if (group.open) expanded.add(group.id);
+        else expanded.delete(group.id);
+      };
+    }
     $("#draw-stream").innerHTML = streamOptions((draft["chat-platform"] ?? $("#chat-platform").value).trim());
     for (const [id, value] of Object.entries(draft)) {
       const input = $("#" + id);
@@ -5195,7 +5250,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     $("#mode-draw").onclick = () => changeMode("draw");
     $("#mode-edit").onclick = () => changeMode("edit_image");
     U.motion.segmented($(".mode-switch"), transition?.transform);
-    if (transition) U.motion.enter($("#draw-form"), 3);
+    if (transition) {
+      $(".mode-switch [aria-pressed=true]").focus({ preventScroll: true });
+      U.motion.enter($("#draw-form"), 3);
+    }
     $("#draw-delivery").onchange = () => {
       $("#delivery-fields").hidden = $("#draw-delivery").value !== "chat";
     };
@@ -5209,7 +5267,6 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       $("#reference-self").onchange = updateTags;
       updateTags();
     }
-    $("#studio-tasks").onclick = () => U.navigate("tasks");
     const describePreset = () => {
       const selected = state.data.presets.find(item => item.name === $("#draw-style").value);
       $("#studio-preset-description").textContent = selected?.description || "";
@@ -5299,7 +5356,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       });
     };
     renderSubmissions();
-    if (state.lastTask) await updateResult();
+    if (!transition && state.lastTask) await updateResult();
   };
 })();
 
@@ -5610,8 +5667,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       }
       for (const panel of form.children)
         panel.hidden = panel.dataset.settingsPanel !== name;
+      U.motion.segmented($(".settings-tabs"));
       if (changed) U.motion.enter($(`#settings-panel-${name}`, form));
-      if (reveal) $("#settings-heading").scrollIntoView({ block: "start", behavior: "instant" });
+      const layout = $(".settings-layout");
+      if (reveal && layout.getBoundingClientRect().top < 0) U.motion.reveal(layout);
     }
     const tabs = [...document.querySelectorAll("[data-section]")];
     for (const [index, tab] of tabs.entries()) {
