@@ -267,6 +267,28 @@ class DrawTaskStore:
         return record
 
     @_synchronized
+    def validate_deletion(self, task_ids: Set[str]) -> None:
+        for task_id in task_ids:
+            record = self._tasks.get(task_id)
+            if record is None:
+                raise ValueError("任务列表已变化，请刷新后重试")
+            if record.status not in {"completed", "failed", "rejected"} or record.persistence_pending:
+                raise ValueError("只能删除已结束且保存完成的任务")
+
+    @_synchronized
+    def delete_finished(self, task_ids: Set[str]) -> None:
+        """在同一次落盘中移除任务、请求键并重建最近任务索引。"""
+        self.validate_deletion(task_ids)
+        previous_tasks, previous_latest = self._tasks, self._latest_task_id_by_session
+        self._tasks = {key: value for key, value in previous_tasks.items() if key not in task_ids}
+        self._prune_tasks()
+        try:
+            self.save()
+        except Exception:
+            self._tasks, self._latest_task_id_by_session = previous_tasks, previous_latest
+            raise
+
+    @_synchronized
     def find_request(self, request_id: str) -> Optional[Dict[str, Any]]:
         """映射与任务在同一原子文件中，保留期与任务记录一致。"""
         return next(

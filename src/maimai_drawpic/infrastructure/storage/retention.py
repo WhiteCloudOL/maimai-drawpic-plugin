@@ -3,7 +3,7 @@
 from pathlib import Path
 from hashlib import sha256
 from threading import RLock
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Callable, Dict, List, Optional, Set, Tuple
 from uuid import uuid4
 import re
 import shutil
@@ -32,7 +32,7 @@ class ArtifactRetention:
         self._lock = RLock()
 
     def _owned(self, path: Path, root: Path) -> None:
-        if root.is_symlink() or not any(
+        if root.is_symlink() or root.is_junction() or not any(
             root.resolve().is_relative_to(owner) for owner in (self.data_dir, self.runtime_dir)
         ):
             raise ValueError("缓存根目录不属于当前插件")
@@ -46,6 +46,61 @@ class ArtifactRetention:
             shutil.rmtree(path)
         else:
             path.unlink()
+
+    @synchronized
+    def delete_results(self, task_ids: Set[str], commit: Callable[[], None]) -> int:
+        """先在同一目录暂存，记录成功落盘后才移除原图及所有预览。"""
+        staged: List[Tuple[Path, Path]] = []
+        try:
+            for root in self.result_roots:
+                for task_id in task_ids:
+                    if not re.fullmatch(r"[a-f0-9]{12}", task_id):
+                        raise ValueError("任务 ID 格式错误")
+                    path = root / task_id
+                    self._owned(path, root)
+                    if not path.exists():
+                        continue
+                    target = root / f".deleting-{task_id}"
+                    if not path.is_dir() or path.is_junction() or target.exists() or target.is_symlink():
+                        raise ValueError("图片目录异常，请检查后重试")
+                    path.rename(target)
+                    staged.append((path, target))
+            commit()
+        except Exception:
+            for path, target in reversed(staged):
+                target.rename(path)
+            raise
+        pending = 0
+        for _, target in staged:
+            try:
+                self._remove(target, target.parent)
+            except OSError:
+                pending += 1
+        return pending
+
+    @synchronized
+    def recover_deletions(self, retained: Set[str]) -> int:
+        """中断后以原子写入的任务文件为准，恢复未提交的目录，清理已提交的目录。"""
+        pending = 0
+        for root in self.result_roots:
+            for staged in root.glob(".deleting-*"):
+                task_id = staged.name.removeprefix(".deleting-")
+                if not re.fullmatch(r"[a-f0-9]{12}", task_id):
+                    continue
+                self._owned(staged, root)
+                if not staged.is_dir() or staged.is_junction():
+                    raise ValueError("任务图片暂存路径异常")
+                dest = root / task_id
+                if task_id in retained:
+                    if dest.exists() or dest.is_symlink():
+                        raise ValueError("任务图片恢复目录冲突")
+                    staged.rename(dest)
+                else:
+                    try:
+                        self._remove(staged, root)
+                    except OSError:
+                        pending += 1
+        return pending
 
     @synchronized
     def prune_inputs(self, incoming: int = 0, exclude: Optional[Path] = None) -> Dict[str, int]:

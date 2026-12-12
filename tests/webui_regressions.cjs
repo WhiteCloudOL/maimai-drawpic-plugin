@@ -60,6 +60,7 @@ function harness(file, extra = {}) {
     setTimeout: (fn, delay) => { const id = ++timerId; timers.set(id, { fn, delay }); return id; },
     clearTimeout: id => timers.delete(id) });
   const run = name => vm.runInContext(read(name + '.js'), context, { filename: name + '.js' });
+  if (file === 'references' || file === 'tasks') run('dialogs');
   if (file === 'forms') for (const name of ['forms/options', 'forms/controls', 'forms/collections']) run(name);
   run(file);
   return { U, nodes, get, calls, errors, actions, timers, context, document, run,
@@ -711,7 +712,47 @@ function fifoController(file = 'studio') {
 const taskSnapshot = (id, extra = {}) => ({ task_id: id, images: [], status: 'running',
   message: id, model: 'model', ...extra });
 const taskList = active => ({ counts: { pending: 0, running: active, completed: 0, failed: 0, rejected: 0 },
-  items: [], total: 0, page_size: 20 });
+  items: [], total: 0, page_size: 20, deletable_ids: [] });
+test('tasks: only confirmed finished selections across pages are deleted', async () => {
+  const h = harness('tasks', { statusLabel: String, date: String, empty: () => '' });
+  Object.assign(h.U.state, { taskPage: 1, taskStatus: '', taskSearch: '', lastTask: 'first' });
+  let cards = [];
+  h.document.querySelectorAll = selector => selector === '[data-task]' ? cards : [];
+  function page(id) {
+    const items = [taskSnapshot(id, {status: 'completed'}), taskSnapshot('running')];
+    cards = items.map(item => node({dataset: {task: item.task_id}, classList: {toggle() {}, add() {}}}));
+    h.calls.at(-1).resolve({ ...taskList(1), items, total: 4, page_size: 2, deletable_ids: ['first', 'second', 'other'] });
+  }
+  const opened = h.U.views.tasks();
+  page('first');
+  await opened;
+  h.get('#task-manage').onclick();
+  assert.equal(cards[1].disabled, true);
+  cards[0].onclick();
+  h.get('#next-page').onclick();
+  page('second');
+  await flush();
+  h.get('#task-all').onclick();
+  assert.equal(h.get('#task-selected-count').textContent, '已选 2 项');
+  h.U.confirmAction = async () => false;
+  await h.get('#task-remove').onclick();
+  assert.equal(h.calls.length, 2);
+  h.U.confirmAction = async () => true;
+  const deleted = h.get('#task-remove').onclick();
+  await flush();
+  assert.equal(h.calls[2].name, 'tasks_delete');
+  assert.deepEqual(JSON.parse(h.calls[2].args.task_ids_json), ['first', 'second']);
+  h.calls[2].resolve({deleted: ['first', 'second'], pending_cleanup: 0});
+  await flush();
+  h.calls[3].resolve(taskList(1));
+  await flush();
+  assert.equal(h.calls[4].args.page, 1);
+  h.calls[4].resolve(taskList(1));
+  await deleted;
+  assert.equal(h.U.state.lastTask, null);
+  assert.equal(h.get('#task-selection').hidden, true);
+  assert.deepEqual(h.errors, []);
+});
 test('studio: changing modes preserves the current preview and its polling timer', async () => {
   const h = fifoController();
   h.U.state.lastTask = 'current';

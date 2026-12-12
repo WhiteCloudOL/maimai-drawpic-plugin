@@ -77,6 +77,11 @@ class WebUIAPIMixin(WorkspaceAPIBase):
     async def workspace_tasks(self, page: int = 1, status: str = "", search: str = "") -> Dict[str, Any]:
         return await self._workspace().tasks.tasks(page=page, status=status, search=search)
 
+    @API("workspace_tasks_delete", version="1")
+    @workspace_endpoint
+    async def workspace_tasks_delete(self, task_ids_json: str) -> Dict[str, Any]:
+        return await self._workspace().tasks.delete(task_ids_json)
+
     @API("workspace_task", version="1")
     @workspace_endpoint
     async def workspace_task(self, task_id: str) -> Dict[str, Any]:

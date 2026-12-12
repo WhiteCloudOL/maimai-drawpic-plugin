@@ -14,6 +14,7 @@ def build() -> Path:
     names = (
         "app",
         "motion",
+        "dialogs",
         "forms/select",
         "forms/options",
         "forms/controls",

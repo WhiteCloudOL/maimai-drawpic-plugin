@@ -250,6 +250,17 @@
             }
           }
         },
+        "tasks_delete": {
+          "api": "workspace_tasks_delete",
+          "version": "1",
+          "parameters": {
+            "task_ids_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 8192
+            }
+          }
+        },
         "cancel": {
           "api": "workspace_cancel",
           "version": "1",

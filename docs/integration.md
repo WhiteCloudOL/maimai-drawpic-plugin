@@ -246,6 +246,8 @@ async def draw_bot(ctx, saved_request_id):
 
 单个任务最多核对 12 张次候选图。单次识别默认限时 60 秒，可设 30～300 秒。视觉识别每张默认最多尝试 3 次（含首次），不匹配直接换图。文字分类仅在超时、连接中断时最多重试一次，设置为 1 次尝试时不重试。素材准备单独限时，默认 90 秒，可在「素材来源」设为 30～600 秒。搜索、下载及识别重试均计入总时限。
 
+管理员可在工作台删除已结束任务。删除会移除对应的 `task_id`、`request_id` 映射和生成图片，之后无法再用原键恢复任务。不要在查询不到记录时自动重提，否则可能再次产生费用。删除操作只供工作台使用。
+
 ```python
 async def draw_group(ctx, real_stream_id, saved_request_id):
     return await DrawingClient(ctx.api).submit(

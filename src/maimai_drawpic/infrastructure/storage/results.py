@@ -166,6 +166,14 @@ class ImageResultStore:
         }
 
     @synchronized
+    def delete_tasks(self, task_ids: Set[str], commit: Callable[[], None]) -> int:
+        return self.retention.delete_results(task_ids, commit)
+
+    @synchronized
+    def recover_deletions(self, retained: Set[str]) -> int:
+        return self.retention.recover_deletions(retained)
+
+    @synchronized
     def cleanup(self, protected: Set[str]) -> Dict[str, int]:
         return self.retention.prune_results(protected)
 

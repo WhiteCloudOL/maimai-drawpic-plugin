@@ -2,13 +2,14 @@
 
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Set
 from uuid import uuid4
 import asyncio
 import base64
 import json
 import re
 
+from ...infrastructure.concurrency import run_owned_thread
 from ...infrastructure.media.images import validate_image_bytes
 from ...interfaces.chat.message_images import decode_image_base64
 from ...infrastructure.storage.results import ImageResultStore
@@ -341,6 +342,10 @@ class WorkspaceTaskService:
                 in f"{item['task_id']} {item['model']} {item['provider']} {item['message']}".casefold()
             )
         ]
+        active = self._active_ids()
+        deletable = [item["task_id"] for item in filtered
+                     if item["status"] in {"completed", "failed", "rejected"}
+                     and not item.get("persistence_pending") and item["task_id"] not in active]
         items = filtered[(page - 1) * 12 : page * 12]
         for item in items:
             self._public_record(item)
@@ -352,7 +357,51 @@ class WorkspaceTaskService:
                 if images
                 else None
             )
-        return {"items": items, "total": len(filtered), "page": page, "page_size": 12, "counts": counts}
+        return {"items": items, "total": len(filtered), "page": page, "page_size": 12, "counts": counts,
+                "deletable_ids": deletable}
+
+    def _active_ids(self) -> Set[str]:
+        return {task.get_name().removeprefix("maimai-drawpic:") for service in self.active_services()
+                for task in tuple(service.background_tasks) if not task.done()}
+
+    async def delete(self, task_ids_json: str) -> Dict[str, Any]:
+        """只删除用户确认过的 ID 快照。确认后结束的新任务不会被清空。"""
+        if not isinstance(task_ids_json, str) or len(task_ids_json) > 8192:
+            raise ValueError("任务列表格式错误")
+        try:
+            ids = json.loads(task_ids_json)
+        except (ValueError, RecursionError):
+            raise ValueError("任务列表格式错误") from None
+        if not isinstance(ids, list) or not 1 <= len(ids) <= self.task_store.MAX_TASK_RECORDS:
+            raise ValueError("请先选择要删除的任务")
+        for task_id in ids:
+            validate_task_id(task_id)
+        selected = set(ids)
+        async with self.lock:
+            if selected & self._active_ids():
+                raise ValueError("任务仍在处理中，请稍后重试")
+            try:
+                pending = await run_owned_thread(self._delete_finished, selected)
+            except OSError as exc:
+                self.ctx.logger.exception("删除绘图任务失败: count=%s", len(selected))
+                raise ValueError("删除失败，请检查存储权限和文件占用后刷新重试") from exc
+        self.ctx.logger.info("已删除绘图任务: count=%s pending_cleanup=%s", len(selected), pending)
+        return {"deleted": sorted(selected), "pending_cleanup": pending}
+
+    def _delete_finished(self, selected: Set[str]) -> int:
+        self.task_store.validate_deletion(selected)
+        remaining = {key: value for key, value in self.metadata.items() if key not in selected}
+
+        def commit() -> None:
+            write_json_atomically(self.metadata_path, remaining)
+            try:
+                self.task_store.delete_finished(selected)
+            except Exception:
+                write_json_atomically(self.metadata_path, self.metadata)
+                raise
+            self.metadata = remaining
+
+        return self.results.delete_tasks(selected, commit)
 
     async def detail(self, task_id: str, *, include_prompt: bool = False) -> Dict[str, Any]:
         validate_task_id(task_id)
@@ -409,6 +458,9 @@ class WorkspaceTaskService:
         raise ValueError("任务已不在当前执行队列中")
 
     def cleanup_storage(self, protected: set[str] | None = None) -> dict:
+        pending = self.results.recover_deletions(self.task_store.retained_task_ids())
+        if pending:
+            self.ctx.logger.warning("已删除任务仍有图片目录待清理: count=%s", pending)
         self._save_metadata()
         inputs = self.results.retention.prune_inputs()
         results = self.results.cleanup(protected or set())

@@ -3,20 +3,7 @@
   const U = window.DrawpicUI, { state, $, e, icon, call, toast } = U;
   const notice = "启用后可能向绘图模型发送多张参考图。请确认所用服务商和具体模型支持多图参考。切换模型后请重新确认。";
 
-  function confirmReferenceAction(title, message, detail, confirmText) {
-    const dialog = document.createElement("dialog");
-    dialog.className = "reference-confirm";
-    dialog.setAttribute("aria-label", title);
-    dialog.innerHTML = `<div class="modal-header"><h2>${e(title)}</h2></div><div class="reference-dialog-body"><p>${e(message)}</p>${detail ? `<p class="hint">${e(detail)}</p>` : ""}<div class="modal-footer"><button type="button" class="button secondary" data-cancel>取消</button><button type="button" class="button" data-confirm>${e(confirmText)}</button></div></div>`;
-    document.body.append(dialog);
-    return new Promise(resolve => {
-      let accepted = false;
-      $("[data-cancel]", dialog).onclick = () => dialog.close();
-      $("[data-confirm]", dialog).onclick = () => { accepted = true; dialog.close(); };
-      dialog.addEventListener("close", () => { dialog.remove(); resolve(accepted); }, { once: true });
-      dialog.showModal();
-    });
-  }
+  const confirmReferenceAction = U.confirmAction;
 
   function confirmMultiple() {
     const model = state.data?.settings.general.default_model || state.data?.default_model;
