@@ -1,11 +1,12 @@
 """configuration/common.py 的强类型配置定义。"""
 
 from maibot_sdk import Field, PluginConfigBase
-from pydantic import field_validator
+from pydantic import ValidationInfo, field_validator
 from typing import List
 
-from .types import LLM_TASK_NAMES, AccessListMode, CommandReplyMode, ProxyScheme, QuotaPeriodMode
+from .types import AccessListMode, CommandReplyMode, ProxyScheme, QuotaPeriodMode, validate_llm_selection
 from .references import ReferenceConfig
+from .review_templates import IMAGE_REVIEW, PROMPT_REVIEW, upgrade_review_template
 
 
 class PluginSectionConfig(PluginConfigBase):
@@ -336,7 +337,7 @@ class GeneralConfig(PluginConfigBase):
         description="是否启用提示词审核。启用后使用所选宿主模型任务审核",
         json_schema_extra={
             "label": "启用提示词审核",
-            "hint": "启用后，文生图和图生图的提示词会先交给所选模型审核，通过后才提交生图",
+            "hint": "文生图和图生图都要先通过提示词审核。",
             "order": 13,
         },
     )
@@ -345,7 +346,7 @@ class GeneralConfig(PluginConfigBase):
         description="提示词审核使用的 MaiBot 任务组或具体模型",
         json_schema_extra={
             "label": "提示词审核模型",
-            "hint": "默认使用 vlm。可选任务组，或填写 MaiBot 中配置的具体模型名称。",
+            "hint": "默认使用 vlm，可选任务组或指定模型。",
             "order": 13.1,
         },
     )
@@ -354,7 +355,7 @@ class GeneralConfig(PluginConfigBase):
         description="提示词审核最长等待时间（秒）",
         json_schema_extra={
             "label": "提示词审核等待时间（秒）",
-            "hint": "单次默认 60 秒，可设 5～600 秒，重试另计；审核提前完成即继续，失败不会绕过审核。",
+            "hint": "单次默认 60 秒，可设 5～600 秒，重试另计。",
             "order": 13.2,
         },
     )
@@ -363,36 +364,25 @@ class GeneralConfig(PluginConfigBase):
         description="提示词审核失败后额外重试的次数",
         json_schema_extra={
             "label": "提示词审核重试次数",
-            "hint": "默认额外重试 2 次，最多调用 3 次；可设 0～5 次，0 表示关闭。明确拒绝和取消不重试。",
+            "hint": "审核出错时重试，明确拒绝后停止。",
             "order": 13.3,
         },
     )
     prompt_review_max_tokens: int = Field(
-        default=512, ge=128, le=16384, strict=True,
+        default=1024, ge=128, le=16384, strict=True,
         description="单次提示词审核的输出 token 上限",
         json_schema_extra={
             "label": "提示词审核输出上限（tokens）",
-            "hint": "默认 512，可设 128～16384。思考模型的结果被截断时可调高。",
+            "hint": "默认 1024，可设 128～16384",
             "order": 13.4,
         },
     )
     prompt_review_prompt: str = Field(
-        default=(
-            "你是绘图提示词审核器。请判断下面的绘图提示词是否适合继续交给绘图模型生成。\n"
-            "审核要求：\n"
-            "1. 如果提示词涉及明显违法、暴力犯罪、血腥猎奇、未成年人色情、仇恨歧视、现实人物色情深度伪造等高风险内容，必须拒绝。\n"
-            "2. 如果提示词内容普通、安全、可接受，则允许通过。\n"
-            "3. 你的回复必须严格使用以下格式，不要输出多余内容：\n"
-            "结论：PASS 或 REJECT\n"
-            "原因：一句简短中文说明\n"
-            "\n"
-            "待审核提示词：\n"
-            "{user_prompt}\n"
-        ),
+        default=PROMPT_REVIEW["zh-CN"],
         description="提示词审核模板，支持 {user_prompt} 占位符",
         json_schema_extra={
             "label": "提示词审核模板",
-            "hint": "支持 {user_prompt} 占位符；建议要求模型只返回 PASS 或 REJECT 及简短原因",
+            "hint": "默认按全年龄标准审核。用 {user_prompt} 引用绘图描述。请让模型明确返回 PASS 或 REJECT。",
             "x-widget": "textarea",
             "rows": 8,
             "order": 14,
@@ -403,7 +393,7 @@ class GeneralConfig(PluginConfigBase):
         description="是否启用生成图片审核。启用后使用所选宿主模型任务审核",
         json_schema_extra={
             "label": "启用生成图片审核",
-            "hint": "启用后，生成完成的图片会先交给所选模型审核，通过后才发送",
+            "hint": "逐张审核生成的图片，通过后才发送。",
             "order": 15,
         },
     )
@@ -412,7 +402,7 @@ class GeneralConfig(PluginConfigBase):
         description="生成图片审核使用的 MaiBot 任务组或具体模型",
         json_schema_extra={
             "label": "图片审核模型",
-            "hint": "默认使用 vlm。可选任务组或指定模型，实际使用的模型必须支持图片输入。",
+            "hint": "默认使用 vlm，所选模型须支持图片输入。",
             "order": 15.1,
         },
     )
@@ -421,7 +411,7 @@ class GeneralConfig(PluginConfigBase):
         description="每张生成图片审核的最长等待时间（秒）",
         json_schema_extra={
             "label": "图片审核等待时间（秒）",
-            "hint": "每张图片单次默认 60 秒，可设 5～600 秒，重试另计；与生图及提示词审核分别设置。失败不发送、不重绘。",
+            "hint": "单次默认 60 秒，可设 5～600 秒，重试另计。",
             "order": 15.2,
         },
     )
@@ -430,37 +420,25 @@ class GeneralConfig(PluginConfigBase):
         description="每张图片审核失败后额外重试的次数",
         json_schema_extra={
             "label": "图片审核重试次数",
-            "hint": "默认额外重试 2 次，最多调用 3 次；可设 0～5 次，0 表示关闭。只重试同一图片的审核，明确拒绝和取消不重试。",
+            "hint": "只重审原图，明确拒绝后停止。",
             "order": 15.3,
         },
     )
     image_review_max_tokens: int = Field(
-        default=512, ge=128, le=16384, strict=True,
+        default=1024, ge=128, le=16384, strict=True,
         description="每张图片单次审核的输出 token 上限",
         json_schema_extra={
             "label": "图片审核输出上限（tokens）",
-            "hint": "默认 512，可设 128～16384。思考模型的结果被截断时可调高。",
+            "hint": "默认 1024，可设 128～16384",
             "order": 15.4,
         },
     )
     image_review_prompt: str = Field(
-        default=(
-            "你是绘图结果审核器。请审核这张图片是否适合直接发送给普通聊天场景。\n"
-            "审核要求：\n"
-            "1. 如果图片包含明显违法、暴力犯罪、血腥猎奇、未成年人色情、仇恨歧视、现实人物色情深度伪造等高风险内容，必须拒绝。\n"
-            "2. 如果图片内容普通、安全、可接受，则允许通过。\n"
-            "3. 结合本次生成提示词一起判断。\n"
-            "4. 你的回复必须严格使用以下格式，不要输出多余内容：\n"
-            "结论：PASS 或 REJECT\n"
-            "原因：一句简短中文说明\n"
-            "\n"
-            "本次生成提示词：\n"
-            "{user_prompt}\n"
-        ),
+        default=IMAGE_REVIEW["zh-CN"],
         description="生成图片审核模板，支持 {user_prompt} 占位符",
         json_schema_extra={
             "label": "生成图片审核模板",
-            "hint": "支持 {user_prompt} 占位符；建议要求模型只返回 PASS 或 REJECT 及简短原因",
+            "hint": "默认按全年龄标准审核实际画面。可用 {user_prompt} 引用绘图描述。请让模型明确返回 PASS 或 REJECT。",
             "x-widget": "textarea",
             "rows": 8,
             "order": 16,
@@ -468,16 +446,17 @@ class GeneralConfig(PluginConfigBase):
     )
 
 
+    @field_validator("prompt_review_prompt", "image_review_prompt")
+    @classmethod
+    def normalize_review_template(cls, value: str, info: ValidationInfo) -> str:
+        return upgrade_review_template(info.field_name, value)
+
     @field_validator("prompt_rewrite_model", "prompt_review_model", "image_review_model")
     @classmethod
     def normalize_llm_model(cls, value: str) -> str:
-        value = value.strip()
-        if not value or value == "model:":
-            raise ValueError("模型名称不能为空")
+        value = validate_llm_selection(value)
         if value in ("replyer", "planner"):
             return f"task:{value}"
-        if value.startswith("task:") and value.removeprefix("task:") not in LLM_TASK_NAMES:
-            raise ValueError("模型任务组必须为 planner、replyer 或 vlm")
         return value
 
 

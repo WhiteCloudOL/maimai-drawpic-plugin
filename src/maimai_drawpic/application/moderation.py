@@ -4,12 +4,14 @@ from dataclasses import dataclass
 from typing import Any, Dict, List, Union
 import asyncio
 import base64
-import re
+import json
 
 from ..domain.configuration.models import DrawpicConfig
+from ..domain.configuration.review_templates import IMAGE_REVIEW, PROMPT_REVIEW, REVIEW_INPUT, REVIEW_RETRY
+from ..domain.review import parse_review_decision
 from ..infrastructure.http import sanitize_provider_text
 from ..infrastructure.media.images import detect_image_format
-from .llm import resolve_llm_route
+from .llm import generate_with_deadline, resolve_llm_route
 
 
 @dataclass(slots=True)
@@ -31,11 +33,6 @@ class ReviewError(RuntimeError):
 
 class DrawpicModerationService:
     """负责提示词与生成图片审核。"""
-
-    _REVIEW_CONCLUSION_PATTERN = re.compile(
-        r"^\s*(?:结论|CONCLUSION)\s*[:：]\s*(PASS|REJECT)\s*$",
-        re.IGNORECASE | re.MULTILINE,
-    )
 
     def __init__(self, config: DrawpicConfig, ctx: Any) -> None:
         self.config = config
@@ -82,6 +79,7 @@ class DrawpicModerationService:
         rendered_prompt = self._render_template(
             self.config.general.image_review_prompt,
             prompt,
+            image=True,
         )
         messages = await asyncio.to_thread(self._image_messages, rendered_prompt, image_bytes)
         return await self._review(
@@ -110,6 +108,7 @@ class DrawpicModerationService:
         """仅重试审核调用和解析失败；明确拒绝直接返回，取消立即向上传播。"""
         loop = asyncio.get_running_loop()
         total_attempts = retry_count + 1
+        request = prompt
         attempt = 0
         started = loop.time()
         try:
@@ -122,9 +121,9 @@ class DrawpicModerationService:
                 )
                 try:
                     response = await self._generate_review(
-                        prompt, model=model, max_tokens=max_tokens, timeout_seconds=timeout_seconds, stage=stage,
+                        request, model=model, max_tokens=max_tokens, timeout_seconds=timeout_seconds, stage=stage,
                     )
-                    result = self._parse_review_response(self._extract_llm_response(response))
+                    result = self._parse_review_response(self._extract_llm_response(response, max_tokens=max_tokens))
                 except Exception as exc:
                     will_retry = attempt < total_attempts
                     code = exc.code if isinstance(exc, ReviewError) else type(exc).__name__
@@ -136,7 +135,13 @@ class DrawpicModerationService:
                         code, type(exc).__name__, will_retry, round((loop.time() - started) * 1000), detail,
                     )
                     if not will_retry:
-                        raise
+                        if code == "REVIEW_TIMEOUT":
+                            raise
+                        message = detail or f"模型调用异常（{type(exc).__name__}）"
+                        raise ReviewError(code, f"{stage}未完成：{message}") from None
+                    if code in {"EMPTY_RESPONSE", "INVALID_RESPONSE", "TRUNCATED_RESPONSE"}:
+                        # 保留原请求前缀，不回填模型输出，也不重复附加提醒。
+                        request = self._request_short_verdict(prompt)
                     await asyncio.sleep(min(0.25 * attempt, 1.0))
                     continue
                 self.ctx.logger.debug(
@@ -164,24 +169,11 @@ class DrawpicModerationService:
         stage: str,
     ) -> Dict[str, Any]:
         """同时覆盖 Runner RPC 和本地等待；超时或取消后的结果不能重新放行。"""
-        loop = asyncio.get_running_loop()
-        deadline = loop.time() + timeout_seconds
         try:
-            async with asyncio.timeout_at(deadline):
-                response = await self.ctx.llm.generate(
-                    prompt,
-                    **resolve_llm_route(model, default_task="vlm"),
-                    temperature=0.0,
-                    max_tokens=max_tokens,
-                    rpc_timeout_ms=timeout_seconds * 1000,
-                )
-            # 即使下游吞掉取消并返回 PASS，也不得接受已经过期的审核结果。
-            if loop.time() >= deadline:
-                raise TimeoutError
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
-                raise asyncio.CancelledError
-            return response
+            return await generate_with_deadline(
+                self.ctx, prompt, **resolve_llm_route(model, default_task="vlm"),
+                temperature=0.0, max_tokens=max_tokens, timeout_seconds=timeout_seconds,
+            )
         except TimeoutError:
             raise ReviewError("REVIEW_TIMEOUT", f"{stage}等待超时，超过 {timeout_seconds} 秒，未通过审核") from None
 
@@ -201,21 +193,49 @@ class DrawpicModerationService:
         ]
 
     @staticmethod
-    def _extract_llm_response(response: dict[str, Any]) -> str:
+    def _extract_llm_response(response: Dict[str, Any], *, max_tokens: int = 0) -> str:
         """从 SDK LLM 能力返回中提取文本响应。"""
 
-        if not response.get("success", False):
+        if response.get("success") is not True:
             raise ReviewError("MODEL_CALL_FAILED", sanitize_provider_text(response.get("error") or "审核模型调用失败"))
-        return str(response.get("response") or response.get("content") or "").strip()
+        if str(response.get("finish_reason", "")).lower() in {"length", "max_tokens"}:
+            raise ReviewError("TRUNCATED_RESPONSE", "审核结果被截断，请调高审核输出上限")
+        text = response.get("response", response.get("content", ""))
+        if text is None:
+            text = ""
+        if not isinstance(text, str):
+            raise ReviewError("INVALID_RESPONSE", "审核模型未返回文本结论")
+        # 部分宿主只返回用量，没有结束原因。只在正文为空时据此提示，不推翻完整结论。
+        used = response.get("completion_tokens")
+        if not text.strip() and isinstance(used, int) and 0 < max_tokens <= used:
+            raise ReviewError("TRUNCATED_RESPONSE", "审核模型已用完输出额度，未返回结论，请调高审核输出上限")
+        return text.strip()
 
     @staticmethod
-    def _render_template(template: str, user_prompt: str) -> str:
+    def _request_short_verdict(
+        prompt: Union[str, List[Dict[str, Any]]],
+    ) -> Union[str, List[Dict[str, Any]]]:
+        """格式错误时只缩短输出要求，图片审核复用同一张图。"""
+        suffix = "\n\n" + REVIEW_RETRY["zh-CN"]
+        if isinstance(prompt, str):
+            return prompt + suffix
+        message = prompt[0]
+        text, image = message["content"]
+        return [{**message, "content": [{**text, "text": text["text"] + suffix}, image]}]
+
+    @staticmethod
+    def _render_template(template: str, user_prompt: str, *, image: bool = False) -> str:
         """渲染审核提示模板。"""
 
         normalized_template = str(template or "").strip()
         if not normalized_template:
-            raise ValueError("审核提示词不能为空")
-        return normalized_template.replace("{user_prompt}", user_prompt)
+            raise ReviewError("EMPTY_TEMPLATE", "审核提示词不能为空")
+        # 内置模板将描述编码为单个字符串，避免多行输入伪装成审核规则或结论。
+        if normalized_template in (PROMPT_REVIEW["zh-CN"], IMAGE_REVIEW["zh-CN"]):
+            return normalized_template.replace("{user_prompt}", json.dumps(user_prompt, ensure_ascii=False))
+        if "{user_prompt}" in normalized_template or image:
+            return normalized_template.replace("{user_prompt}", user_prompt)
+        return f"{normalized_template}\n\n{REVIEW_INPUT['zh-CN']}\n{json.dumps(user_prompt, ensure_ascii=False)}"
 
     @staticmethod
     def _detect_image_format(image_bytes: bytes) -> str:
@@ -225,41 +245,13 @@ class DrawpicModerationService:
 
     @staticmethod
     def _parse_review_response(raw_response: str | None) -> ModerationResult:
-        """解析模型返回的审核结论。
-
-        仅接受独立、结构化的 PASS / REJECT 结论行，避免否定句中的关键词造成误判。
-        """
-
-        normalized_response = str(raw_response or "").strip()
-        if not normalized_response:
+        """解析模型返回的审核结论，禁止将原始响应暴露到错误消息中。"""
+        text = (raw_response or "").strip()
+        if not text:
             raise ReviewError("EMPTY_RESPONSE", "审核模型返回了空结果")
-
-        conclusion_matches = list(DrawpicModerationService._REVIEW_CONCLUSION_PATTERN.finditer(normalized_response))
-        if len(conclusion_matches) != 1:
-            raise ReviewError("INVALID_RESPONSE", "审核模型返回了无法识别的结果：需要唯一的 PASS 或 REJECT 结论行")
-
-        conclusion_match = conclusion_matches[0]
-        conclusion = conclusion_match.group(1).upper()
-        if conclusion == "REJECT":
-            return ModerationResult(
-                passed=False,
-                reason=DrawpicModerationService._extract_reason(normalized_response, default_reason="审核未通过"),
-                raw_response=normalized_response,
-            )
-        return ModerationResult(
-            passed=True,
-            reason=DrawpicModerationService._extract_reason(normalized_response),
-            raw_response=normalized_response,
-        )
-
-    @staticmethod
-    def _extract_reason(response_text: str, default_reason: str = "") -> str:
-        """从审核响应中提取原因。"""
-
-        for line in response_text.splitlines():
-            normalized_line = line.strip()
-            if normalized_line.startswith("原因："):
-                return normalized_line.removeprefix("原因：").strip()
-            if normalized_line.lower().startswith("reason:"):
-                return normalized_line[7:].strip()
-        return default_reason
+        try:
+            passed, reason = parse_review_decision(text)
+        except (ValueError, RecursionError):
+            raise ReviewError("INVALID_RESPONSE", "审核模型未给出唯一、明确的 PASS 或 REJECT 结论") from None
+        reason = sanitize_provider_text(" ".join(reason.split()), max_chars=160) if reason else ""
+        return ModerationResult(passed, reason or ("" if passed else "审核未通过"), text)

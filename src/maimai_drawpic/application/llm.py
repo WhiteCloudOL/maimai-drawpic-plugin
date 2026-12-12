@@ -4,15 +4,15 @@ from asyncio import timeout
 from typing import Any, Dict
 import asyncio
 
-from ..domain.configuration.types import LLM_TASK_NAMES
+from ..domain.configuration.types import validate_llm_selection
 
 
 def resolve_llm_route(selection: str, *, default_task: str) -> Dict[str, str]:
+    selection = validate_llm_selection(selection)
     if selection == "vlm":
         return {"task_name": "vlm"}
-    task = selection.removeprefix("task:")
-    if selection != task and task in LLM_TASK_NAMES:
-        return {"task_name": task}
+    if selection.startswith("task:"):
+        return {"task_name": selection.removeprefix("task:")}
     return {"task_name": default_task, "model_name": selection.removeprefix("model:")}
 
 

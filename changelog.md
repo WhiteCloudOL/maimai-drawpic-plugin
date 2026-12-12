@@ -2,8 +2,16 @@
 
 ## 未发布
 
+### 主要功能
+
+- 英文改写、内容审核和素材识别可从 MaiBot 读取任务组，包括 `fast_model`、`utils` 等，也可单独指定具体模型。英文改写和两类审核可分别调整输出上限。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+
+### 细节与修复
+
 - 英文改写按可配置的超时等待模型，默认 60 秒，修复模型仍在响应时被 30 秒 RPC 超时中断的问题。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
-- 英文改写、提示词审核和图片审核支持分别选择 MaiBot 任务组或具体模型，并可调节输出 token 上限。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+- 改写和审核会丢弃超时或取消后返回的结果。联动 API 单独标明英文改写超时或失败。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+- 默认审核模板按普通群聊的全年龄标准判断，增加通过和拒绝的示例输出，保留自定义规则。两类审核默认输出上限提高到 1024 tokens，已保存的值不变。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+- 审核可识别常见标点、括号、Markdown 和 JSON。格式错误或结论冲突时，重试会要求模型只返回一个单词。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 
 ## 2.3.6
 

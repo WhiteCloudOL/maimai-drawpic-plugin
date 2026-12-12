@@ -190,12 +190,12 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
       "prompt_review_model": "vlm",
       "prompt_review_timeout_seconds": 60,
       "prompt_review_retry_count": 2,
-      "prompt_review_max_tokens": 512,
+      "prompt_review_max_tokens": 1024,
       "image_review_enabled": false,
       "image_review_model": "vlm",
       "image_review_timeout_seconds": 60,
       "image_review_retry_count": 2,
-      "image_review_max_tokens": 512,
+      "image_review_max_tokens": 1024,
       "references": {
         "self_reference_enabled": false,
         "self_names": ["麦麦"],
@@ -250,9 +250,10 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
 - `request_retry_count`：每模型额外重试次数，默认 1，可选 0～5；不是遇到任何失败都重新绘图。内容审核位于插件设置的独立分类，文件中的字段仍在 `general` 下。
 - `request_timeout_seconds`：单次平台尝试的超时预算，不是任务整体的永久等待时间。
 - `skip_image_url_ip_check`：默认 `false`。仅在可信内网图床或 TUN/Fake-IP 等特殊 DNS 环境需要时设为 `true`；手动/系统代理会自动保留域名交由代理解析，详见[图片下载说明](configuration.md#请求与安全边界)。
-- `prompt_rewrite_model`、`prompt_review_model`、`image_review_model` 分别选择英文改写、提示词审核和图片审核的模型。任务组可填 `task:replyer`、`task:planner` 或 `vlm`，默认依次为 `task:replyer`、`vlm`、`vlm`。用 `model:名称` 指定 MaiBot 中配置的具体模型，例如 `model:planner`。旧审核配置中的 `replyer` 和 `planner` 仍按任务组读取。图片审核需要支持图片输入。
+- `prompt_rewrite_model`、`prompt_review_model`、`image_review_model` 分别控制英文改写、提示词审核和图片审核，默认依次为 `task:replyer`、`vlm`、`vlm`。用 `task:任务组名` 跟随 MaiBot 任务组，例如 `task:fast_model`、`task:utils`。用 `model:名称` 指定具体模型，例如 `model:utils`。旧审核配置中的 `replyer` 和 `planner` 仍按任务组读取。图片审核需要支持图片输入。
+- `prompt_review_prompt` 和 `image_review_prompt` 可分别设置审核规则。用 `{user_prompt}` 引用绘图描述，要求模型返回唯一的 `PASS` 或 `REJECT`。详见[审核设置](configuration.md#权限额度与审核)。
 - `prompt_rewrite_timeout_seconds` 控制每次英文改写的等待时间，默认 60 秒，范围 5～600 秒。
-- `prompt_rewrite_max_tokens`、`prompt_review_max_tokens`、`image_review_max_tokens` 分别控制三个阶段单次调用的输出上限，默认依次为 1024、512、512，范围均为 128～16384。
+- `prompt_rewrite_max_tokens`、`prompt_review_max_tokens`、`image_review_max_tokens` 分别控制三个阶段单次调用的输出上限，默认均为 1024，范围为 128～16384。
 - `prompt_review_timeout_seconds`、`image_review_timeout_seconds`：分别控制两类审核单次尝试的最长等待时间，单位秒，均默认 60，范围 5～600；与图片生成超时独立，审核提前完成即继续。
 - `prompt_review_retry_count`、`image_review_retry_count`：分别控制两类审核失败后额外重试的次数，默认 2，范围 0～5；0 表示关闭。明确拒绝或取消不重试，图片审核重试不重新生图。
 - `admin_user_ids`：字符串列表，例如 `["12345678"]`；不同适配器的用户 ID 形式可能不同。
@@ -274,7 +275,7 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
 - `self_keywords`：界面中的“触发关键词”，保留原字段名以兼容已有设置。最多 32 项，每项 1～80 字符，默认 `自拍`、`画`、`绘图`；可以添加绘图意图词，不限于机器人名字。MaiBot 放行本轮规划后，仅对当前最新用户发言做不区分大小写的包含匹配，命中时追加绘图判断提醒；不会在收消息时唤醒回复，也不会直接调用工具或认定主体为机器人。留空关闭提醒，已有自定义词保留。
 - `self_reference_ids`：留空时按 tag 从自我图库选一张，无命中时使用默认图。指定单张可固定形象；多张应通过工作台选择和确认。
 - `allow_chat_material_search`、`allow_web_material_search`：两个独立开关，默认均为 `false`。聊天仅在明确接续前图时读取当前聊天；网络仅为具体角色、特定物件或明确找参考图的请求搜索。外部 API 调用还须逐次选择来源，见 [API 文档](integration.md#参考与素材选项)。
-- `material_model`：默认 `vlm` 跟随视觉任务；planner、replyer 分别保存为 `task:planner`、`task:replyer`，也接受 `task:vlm`。“指定模型”保存为 `model:名称`，例如 `model:planner` 严格使用名为 `planner` 的具体模型。旧的普通名称仍按具体模型读取，不存在的名称会报错。建议选择快速多模态模型；这些设置只保存在 `workspace_settings.json`。
+- `material_model` 默认用 `vlm` 跟随视觉任务，也接受 `task:vlm`。其他任务组选用 `task:任务组名`，指定模型保存为 `model:名称`。旧的普通名称仍按具体模型读取。建议选择支持图片输入的快速多模态模型。
 - `material_vision_timeout_seconds` 和 `material_vision_attempts` 分别控制候选图单次视觉识别超时和含首次的尝试上限。默认 60 秒和 3 次，可设 30～300 秒和 1～4 次。旧版已保存的 5～29 秒会按 30 秒加载。
 - `material_preparation_timeout_seconds` 控制素材准备总时限，默认 90 秒，可设 30～600 秒。搜索、下载、识别及其重试均计入。
 - `web_search_provider`：`maibot`（默认）使用 MaiBot 已分配的搜索服务，`deepseek` 直接调用 DeepSeek Search/Fetch API。搜索失败不会自动切换服务。

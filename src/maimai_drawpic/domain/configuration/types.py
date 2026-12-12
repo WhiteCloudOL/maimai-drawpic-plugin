@@ -17,7 +17,24 @@ QuotaPeriodMode = Literal["daily", "weekly", "monthly", "once"]
 
 AccessListMode = Literal["blacklist", "whitelist"]
 
-LLM_TASK_NAMES = ("planner", "replyer", "vlm")
+# MaiBot 同时列出语音、向量等不能用于 llm.generate 的专用任务。
+_NON_GENERATION_TASKS = {"voice", "tts", "embedding", "image_embedding", "web_search"}
+
+
+def is_generation_task(name: str) -> bool:
+    return (
+        name.isidentifier() and not name.startswith("_") and len(name) <= 200 and name not in _NON_GENERATION_TASKS
+    )
+
+
+def validate_llm_selection(value: str) -> str:
+    value = value.strip()
+    if not value or value == "model:":
+        raise ValueError("模型名称不能为空")
+    if value.startswith("task:") and not is_generation_task(value[5:]):
+        raise ValueError("请选择可用于生成文本的 MaiBot 任务组")
+    return value
+
 
 ProxyScheme = Literal["http", "https"]
 

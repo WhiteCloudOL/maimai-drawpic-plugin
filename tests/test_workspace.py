@@ -56,6 +56,40 @@ def make_plugin(tmp_path, monkeypatch):
     return create
 
 
+def test_workspace_lists_host_generation_tasks_without_changing_unavailable_selections(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            async def tasks():
+                return ["planner", "fast_model", "utils", "vlm", "memory", "learner", "new_group",
+                        "voice", "tts", "embedding", "image_embedding", "web_search", "utils", "bad:task", None]
+
+            monkeypatch.setattr(plugin.ctx.llm, "get_available_models", tasks)
+            snapshot = await plugin.workspace_bootstrap()
+            assert snapshot["llm_tasks"] == ["planner", "fast_model", "utils", "vlm", "memory", "learner", "new_group"]
+            settings = snapshot["settings"]
+            settings["general"].update(
+                prompt_review_model="task:fast_model", image_review_model="task:utils", prompt_rewrite_model="model:utils",
+            )
+            await plugin.workspace_settings_save(json.dumps(settings), snapshot["revision"])
+
+            async def unavailable():
+                raise TimeoutError
+
+            monkeypatch.setattr(plugin.ctx.llm, "get_available_models", unavailable)
+            refreshed = await plugin.workspace_bootstrap()
+            assert refreshed["llm_tasks"] == []
+            general = refreshed["settings"]["general"]
+            assert general["prompt_review_model"] == "task:fast_model"
+            assert general["image_review_model"] == "task:utils"
+            assert general["prompt_rewrite_model"] == "model:utils"
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
 def test_fresh_host_defaults_do_not_create_workspace_sections(make_plugin):
     plugin = make_plugin(configured=False)
     defaults = plugin.get_default_config()

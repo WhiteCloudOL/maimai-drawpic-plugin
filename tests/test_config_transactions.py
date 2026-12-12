@@ -336,7 +336,7 @@ def test_pending_transaction_compares_legacy_review_settings_with_defaults(tmp_p
     effective = restarted.settings.values["general"]
     assert effective["prompt_review_model"] == "task:replyer"
     assert effective["image_review_model"] == "task:planner"
-    assert effective["prompt_review_max_tokens"] == effective["image_review_max_tokens"] == 512
+    assert effective["prompt_review_max_tokens"] == effective["image_review_max_tokens"] == 1024
 
 
 @pytest.mark.parametrize("damage", ["unknown_field", "missing_section", "bad_revision"])

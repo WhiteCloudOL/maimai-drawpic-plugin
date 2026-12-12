@@ -485,16 +485,25 @@ _OPENAI_MODE_HINTS = (
 )
 
 
+_REVIEW_HINTS = (
+    "The default is suitable for all ages. Use {user_prompt} for the request and ask for PASS or REJECT.",
+    "既定は全年齢向けです。{user_prompt} で依頼文を挿入し、PASS または REJECT で回答させてください。",
+    "기본값은 전체 이용가 기준입니다. {user_prompt}로 요청을 넣고 PASS 또는 REJECT로 답하도록 하세요.",
+)
+
 _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
+    "prompt_review_prompt": _REVIEW_HINTS,
+    "image_review_prompt": _REVIEW_HINTS,
+    "review_prompt": _REVIEW_HINTS,
     "GeneralConfig.failure_reason_enabled": (
         "When off, tool drawing errors are logged without sending a chat notification. When on, a brief reason is sent. Chat command errors are always reported immediately.",
         "オフの場合、描画ツールのエラーはログに記録し、チャットには通知しません。オンの場合は簡潔な理由を送信します。チャットコマンドのエラーは常に直ちに通知します。",
         "끄면 그리기 도구의 오류는 로그에 기록하고 채팅에 알리지 않습니다. 켜면 간단한 원인을 보냅니다. 채팅 명령 오류는 항상 즉시 알립니다.",
     ),
     "ReferenceConfig.material_model": (
-        "A fast multimodal model is recommended. Use planner, replyer, vlm, or a configured MaiBot model name.",
-        "高速なマルチモーダルモデルを推奨します。planner、replyer、vlm、またはMaiBotに設定済みのモデル名を指定できます。",
-        "빠른 멀티모달 모델을 권장합니다. planner, replyer, vlm 또는 MaiBot에 설정된 모델 이름을 사용할 수 있습니다.",
+        "A fast multimodal model is recommended. The selected task group or model must accept images.",
+        "高速なマルチモーダルモデルを推奨します。画像入力に対応するタスクグループまたはモデルを選んでください。",
+        "빠른 멀티모달 모델을 권장합니다. 이미지 입력을 지원하는 작업 그룹이나 모델을 선택하세요.",
     ),
     "ReferenceConfig.material_vision_timeout_seconds": (
         "Default: 60 seconds. Range: 30–300 seconds, subject to the remaining material preparation time.",
@@ -674,14 +683,14 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "기본값은 1024이며 범위는 128~16384입니다. 추론 모델의 출력이 잘리면 값을 높이세요.",
     ),
     "GeneralConfig.prompt_review_max_tokens": (
-        "Default: 512. Range: 128–16384. Increase if a reasoning model's output is truncated.",
-        "既定は512、範囲は128～16384。推論モデルの出力が途中で切れるときに増やせます。",
-        "기본값은 512이며 범위는 128~16384입니다. 추론 모델의 출력이 잘리면 값을 높이세요.",
+        "Default 1024, range 128–16384.",
+        "既定は1024、範囲は128～16384。",
+        "기본값은 1024이며 범위는 128~16384입니다.",
     ),
     "GeneralConfig.image_review_max_tokens": (
-        "Default: 512. Range: 128–16384. Increase if a reasoning model's output is truncated.",
-        "既定は512、範囲は128～16384。推論モデルの出力が途中で切れるときに増やせます。",
-        "기본값은 512이며 범위는 128~16384입니다. 추론 모델의 출력이 잘리면 값을 높이세요.",
+        "Default 1024, range 128–16384.",
+        "既定は1024、範囲は128～16384。",
+        "기본값은 1024이며 범위는 128~16384입니다.",
     ),
     "GeneralConfig.prompt_review_timeout_seconds": (
         "Default: 60 seconds per attempt, range 5–600; retries have separate budgets. Continue immediately when review finishes, without bypassing failed review.",

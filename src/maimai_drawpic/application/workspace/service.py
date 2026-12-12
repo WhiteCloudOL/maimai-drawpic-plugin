@@ -1,10 +1,11 @@
 """绘图工作台的配置、模型、会话和预设业务边界。"""
 
 from maibot_sdk.config import generate_plugin_config_schema
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Any, Awaitable, Callable, Dict, List, Optional
 import asyncio
 
 from ...domain.configuration.models import DrawpicConfig, StylePresetConfig
+from ...domain.configuration.types import is_generation_task
 from ...domain.task_errors import TaskRequestError
 from ...domain.configuration.references import ReferenceWorkspaceSchema
 from ...domain.models.novelai_catalog import NOVELAI_PRESET_HINT, NOVELAI_PRESET_MODELS
@@ -122,7 +123,18 @@ class WorkspaceService:
             "default_model_error": default_model_error,
         }
 
+    async def _llm_tasks(self) -> List[str]:
+        """只在加载工作台时获取任务组，绘图时直接按保存的任务名调用。"""
+        try:
+            async with asyncio.timeout(2):
+                names = await self.ctx.llm.get_available_models()
+        except Exception as exc:
+            self.ctx.logger.warning("无法读取 MaiBot 模型任务组: error_type=%s", type(exc).__name__)
+            return []
+        return list(dict.fromkeys(name for name in names if isinstance(name, str) and is_generation_task(name)))
+
     async def bootstrap(self) -> Dict[str, Any]:
+        llm_tasks = await self._llm_tasks()
         snapshot = await asyncio.to_thread(self.store.public_snapshot)
         config = snapshot["settings"]
         config.pop("plugin", None)
@@ -138,6 +150,7 @@ class WorkspaceService:
         )
         return _browser_integers({
             **snapshot,
+            "llm_tasks": llm_tasks,
             "config_update_pending": self._transaction is not None,
             "runtime_refresh_pending": self.runtime_refresh_pending or self._transaction is not None,
             "settings": _mask_secrets(config),

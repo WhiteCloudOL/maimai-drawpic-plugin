@@ -6,6 +6,7 @@ from pydantic import field_validator
 from typing import Any, List, Literal
 
 from .styles import ReferenceBindingsSchema
+from .types import validate_llm_selection
 
 
 DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS = 60
@@ -58,7 +59,11 @@ class ReferenceConfig(PluginConfigBase):
     self_keywords: List[str] = Field(default=["自拍", "画", "绘图"], max_length=32, description="宿主进入本轮规划后用于绘图提醒的关键词；不直接触发回复、绘图或自我参考", json_schema_extra={"label": "触发关键词", "hint": "例如：自拍、画、绘图。命中后提醒判断是否绘图，自身形象仍按语义识别。回车或逗号添加，留空关闭提醒。"})
     self_reference_ids: List[str] = Field(default=[], max_length=8, description="明确选择的相容自我图片；留空时按 tag 选一张", json_schema_extra={"label": "自我参考图片", "hint": "留空时按图库 tag 选择一张，未命中则使用默认图；需要固定形象时再选择图片。"})
     multi_reference_confirmed: bool = Field(default=False, description="已通过对话框确认当前配置与多图合用方式；切换模型仍需自行核实", json_schema_extra={"label": "已确认多图参考"})
-    material_model: str = Field(default="vlm", min_length=1, max_length=206, description="vlm 或 task:planner/task:replyer/task:vlm 使用宿主任务；model:名称严格指定具体模型", json_schema_extra={"label": "识别模型", "hint": "建议选择快速多模态模型。可跟随 planner、replyer、vlm，或填写 MaiBot 中已配置的模型名称。"})
+    material_model: str = Field(
+        default="vlm", min_length=1, max_length=206,
+        description="选择 MaiBot 任务组或指定具体模型",
+        json_schema_extra={"label": "识别模型", "hint": "建议选择快速多模态模型。所选任务组或模型需支持图片输入。"},
+    )
     material_vision_timeout_seconds: int = Field(
         default=DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS, ge=MIN_MATERIAL_VISION_TIMEOUT_SECONDS, le=300, strict=True,
         description="候选图单次视觉识别的最长等待时间",
@@ -108,9 +113,7 @@ class ReferenceConfig(PluginConfigBase):
     @field_validator("material_model")
     @classmethod
     def validate_material_model(cls, value: str) -> str:
-        if not value.strip() or value.strip() == "model:":
-            raise ValueError("识别模型不能为空")
-        return value.strip()
+        return validate_llm_selection(value)
 
 
 class ReferenceWorkspaceSchema(PluginConfigBase):

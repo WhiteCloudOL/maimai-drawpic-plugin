@@ -50,6 +50,7 @@
     "send.text",
     "send.image",
     "llm.generate",
+    "llm.get_available_models",
     "chat.get_all_streams",
     "chat.get_group_streams",
     "chat.get_private_streams",

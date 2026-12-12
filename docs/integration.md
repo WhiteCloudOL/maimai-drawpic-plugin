@@ -236,7 +236,7 @@ async def draw_bot(ctx, saved_request_id):
 
 取材识别由固定的一次语义分类给出 `chat_followup` 和具体实体需求；检索词必须包含原话中的实体，不对整句分词搜索。不确定或普通新任务不会读取历史。聊天候选优先使用 MaiBot 已识别描述，信息不足时才视图核对。接续前图失败会要求补图，不用网图代替前图。
 
-管理员可选择 planner、replyer、vlm 或具体模型。`material_model` 默认 `vlm`；`task:planner`、`task:replyer` 选择宿主任务，`model:名称` 严格指定具体模型，建议快速多模态模型；调用方不能覆盖识别模型或扩大聊天范围。
+管理员可选择 MaiBot 提供的任务组或具体模型。`material_model` 默认使用 `vlm`，`task:任务组名` 选择宿主任务，`model:名称` 指定具体模型。建议选择快速多模态模型。调用方不能覆盖识别模型或扩大聊天范围。
 
 指定识别模型使用 SDK 2.20.0 已提供的 `ctx.llm.generate(prompt, task_name="vlm", model_name="已配置模型名称")`。名称来自 MaiBot 模型配置的 `name`，不是服务商原始模型 ID；即使与 `planner`、`vlm` 等任务同名，也严格选取该具体模型。`get_available_models()` 仅返回任务名称，不能据此列出所有具体模型，因此工作台让管理员输入名称，由宿主在调用时验证。工作台保存格式见[手动配置](manual-configuration.md#参考与素材字段)。
 
