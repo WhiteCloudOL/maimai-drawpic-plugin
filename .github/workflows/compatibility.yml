@@ -1,0 +1,133 @@
+name: Daily MaiBot compatibility
+
+on:
+  schedule:
+    - cron: "23 2 * * *"
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: 测试通过后发布兼容补丁
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: maimai-drawpic-compatibility
+  cancel-in-progress: false
+
+env:
+  PYTHONUTF8: "1"
+
+jobs:
+  plan:
+    name: Check official releases
+    if: github.repository == 'WhiteCloudOL/maimai-drawpic-plugin' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      proposal: ${{ steps.plan.outputs.proposal }}
+      sdks: ${{ steps.plan.outputs.sdks }}
+      hosts: ${{ steps.plan.outputs.hosts }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Check release rules
+        run: python .github/scripts/test_compatibility.py
+      - id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/compatibility.py plan
+
+  tests:
+    name: Plugin / ${{ matrix.os }} / SDK ${{ matrix.sdk }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        sdk: ${{ fromJSON(needs.plan.outputs.sdks) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      COMPATIBILITY_PROPOSAL: ${{ needs.plan.outputs.proposal }}
+      CI_SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - run: python .github/scripts/compatibility.py prepare
+      - name: Check WebUI bundle
+        run: |
+          python tools/build_webui.py
+          git diff --exit-code -- src/maimai_drawpic/interfaces/webui/index.html
+      - run: node --test tests/webui_regressions.cjs tests/webui_select_regressions.cjs
+      - name: Run isolated plugin tests
+        shell: bash
+        run: |
+          uv run --isolated --no-project --python 3.12 --with-requirements requirements-test.txt \
+            --with "maibot-plugin-sdk==$CI_SDK" python -m pytest tests -q --tb=short \
+            -p no:cacheprovider -o asyncio_default_fixture_loop_scope=function
+
+  host:
+    name: MaiBot ${{ matrix.version }} / SDK ${{ matrix.sdk }}
+    needs: plan
+    if: needs.plan.outputs.run == 'true'
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plan.outputs.hosts) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    env:
+      COMPATIBILITY_PROPOSAL: ${{ needs.plan.outputs.proposal }}
+      CI_HOST: ${{ matrix.version }}
+      CI_SDK: ${{ matrix.sdk }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: Mai-with-u/MaiBot
+          ref: ${{ matrix.commit }}
+          path: maibot
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e # v6
+        with:
+          version: "0.13.7"
+          enable-cache: false
+      - name: Test the candidate archive with the official Runner
+        run: |
+          python .github/scripts/compatibility.py prepare
+          export CI_PLUGIN_ARCHIVE="$RUNNER_TEMP/drawing.zip"
+          git archive --format=zip --output="$CI_PLUGIN_ARCHIVE" "$(git write-tree)"
+          uv venv --python 3.12 "$RUNNER_TEMP/host-env"
+          python_bin="$RUNNER_TEMP/host-env/bin/python"
+          uv pip install --python "$python_bin" -r maibot/pyproject.toml -r requirements.txt "maibot-plugin-sdk==$CI_SDK"
+          uv pip check --python "$python_bin"
+          cd maibot
+          PYTHONPATH="$PWD" "$python_bin" ../.github/scripts/check_host.py
+
+  publish:
+    name: Publish the tested compatibility patch
+    needs: [plan, tests, host]
+    if: needs.plan.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.publish)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Verify main, push atomically and create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMPATIBILITY_PROPOSAL: ${{ needs.plan.outputs.proposal }}
+        run: python .github/scripts/compatibility.py publish

@@ -64,6 +64,8 @@ Mai_life 是 MaiBot 的生活陪伴插件。它让麦麦拥有精力、饥饿、
 
 ## 📦 安装
 
+[每日兼容检查](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/actions/workflows/compatibility.yml)跟踪 MaiBot 和插件 SDK 的正式版。需要提高兼容上限时，测试通过后自动发布补丁，最低版本保持不变。
+
 > [!TIP]
 > 无论哪种方式，升级旧版本前均建议先备份原插件目录与数据配置。详见 [升级与恢复指南](docs/configuration.md#升级迁移与冲突恢复)
 

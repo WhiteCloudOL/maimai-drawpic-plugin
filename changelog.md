@@ -5,6 +5,7 @@
 ### 主要功能
 
 - 英文改写、内容审核和素材识别可从 MaiBot 读取任务组，包括 `fast_model`、`utils` 等，也可单独指定具体模型。英文改写和两类审核可分别调整输出上限。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+- 每日检查 MaiBot 和插件 SDK 的正式版本，兼容测试通过后自动发布补丁。
 - 统一提示词审核和图片审核的表单排版。手机端常驻保存按钮，切换绘图模式时保留已有预览。
 
 ### 细节与修复
