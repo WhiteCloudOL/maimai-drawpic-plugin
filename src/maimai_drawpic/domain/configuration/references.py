@@ -66,8 +66,8 @@ class ReferenceConfig(PluginConfigBase):
     )
     material_vision_timeout_seconds: int = Field(
         default=DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS, ge=MIN_MATERIAL_VISION_TIMEOUT_SECONDS, le=300, strict=True,
-        description="候选图单次视觉识别的最长等待时间",
-        json_schema_extra={"label": "视觉识别超时（秒）", "hint": "默认 60 秒，可设 30～300 秒。单次识别受素材准备剩余时间限制。"},
+        description="素材识别每次调用的最长等待时间",
+        json_schema_extra={"label": "视觉识别超时（秒）", "hint": "默认 60 秒，可设 30～300 秒。文字识别也使用此时限。"},
     )
     material_vision_attempts: int = Field(
         default=DEFAULT_MATERIAL_VISION_ATTEMPTS, ge=1, le=4, strict=True,

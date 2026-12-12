@@ -92,6 +92,7 @@ async def download_image(
     proxy_settings: HttpProxySettings,
     timeout_seconds: int,
     skip_ip_check: bool = False,
+    page_origin: str = "",
 ) -> bytes:
     """在有限预算内只恢复同一结果地址；每次重新选择代理并校验地址与跳转。"""
     current_budget().available()
@@ -105,6 +106,7 @@ async def download_image(
                         proxy_settings=proxy_settings,
                         timeout_seconds=timeout_seconds,
                         skip_ip_check=skip_ip_check,
+                        page_origin=page_origin,
                     )
                     return current_budget().accept(raw)
                 except ProviderDownloadError:
@@ -124,6 +126,7 @@ async def _download_image(
     timeout_seconds: int,
     skip_ip_check: bool,
     image_content: bool = True,
+    page_origin: str = "",
 ) -> bytes:
     """逐跳选择实际代理；直连默认只访问公网或管理员配置的同源服务。"""
     current, trusted = _url(url), _url(base_url)
@@ -148,9 +151,15 @@ async def _download_image(
                     if current.scheme == "https":
                         kwargs["server_hostname"] = current.raw_host
                     # 不附加生成服务的鉴权头，关闭自动跳转，每一跳重新选择出站并校验地址。
-                    async with session.get(
-                        target, headers={"Host": current.raw_authority}, allow_redirects=False, **kwargs
-                    ) as response:
+                    headers = {"Host": current.raw_authority}
+                    if page_origin or not image_content:
+                        headers["User-Agent"] = "Mozilla/5.0 (compatible; MaiMaiDrawpic/1.0)"
+                        headers["Accept"] = "image/webp,image/png,image/jpeg,image/*;q=0.8" if image_content else "text/html,text/plain;q=0.9,*/*;q=0.5"
+                    if page_origin and hop == 0:
+                        origin = _url(page_origin).origin()
+                        if origin.scheme == "http" or current.scheme == "https":
+                            headers["Referer"] = str(origin) + "/"
+                    async with session.get(target, headers=headers, allow_redirects=False, **kwargs) as response:
                         if response.status in {301, 302, 303, 307, 308}:
                             location = response.headers.get("Location")
                             if not location or hop == 5:
@@ -158,12 +167,21 @@ async def _download_image(
                             current = _url(str(current.join(URL(location))))
                             continue
                         if response.status != 200:
+                            if page_origin and response.status in {408, 502, 503, 504}:
+                                raise ProviderDownloadError(f"候选图片下载失败: HTTP {response.status}")
                             raise ProviderResultError(
                                 f"图片结果下载失败: HTTP {response.status} url={sanitize_provider_url(str(current))}"
                             )
-                        raw = await read_response_bytes(response, max_bytes=current_budget().available() if image_content else 512 * 1024)
-                        if image_content:
-                            await asyncio.to_thread(validate_image_bytes, raw)
+                        if not image_content:
+                            # 大页面只解析开头，封面和正文标记往往早于脚本及页脚。
+                            prefix = bytearray()
+                            async for chunk in response.content.iter_chunked(16384):
+                                prefix.extend(chunk)
+                                if len(prefix) >= 512 * 1024:
+                                    break
+                            return bytes(prefix[:512 * 1024])
+                        raw = await read_response_bytes(response, max_bytes=current_budget().available())
+                        await asyncio.to_thread(validate_image_bytes, raw)
                         return raw
     except ProviderResultError:
         raise

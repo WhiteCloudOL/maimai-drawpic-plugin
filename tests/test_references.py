@@ -1114,14 +1114,15 @@ def test_sdk_chat_materials_read_once_with_configured_limit_and_real_images(mess
 
     async def run():
         calls = []
-        encoded = base64.b64encode(image_bytes()).decode("ascii")
+        raw = image_bytes()
 
         async def rpc(method, plugin_id, payload):
             assert method == "cap.call" and plugin_id == "chat-material-test"
             calls.append(payload)
             return {"success": True, "messages": [
                 {"message_id": str(index), "is_self": index == message_limit - 1, "message_segments": [
-                    {"type": "image", "base64": encoded, "url": f"https://example.org/{index}.png", "data": f"MaiBot 已识别图片 {index}"},
+                    {"type": "image", "base64": base64.b64encode(raw + bytes([index])).decode("ascii"),
+                     "url": f"https://example.org/{index}.png", "data": f"MaiBot 已识别图片 {index}"},
                 ]} for index in range(message_limit)
             ]}
 
@@ -1135,7 +1136,7 @@ def test_sdk_chat_materials_read_once_with_configured_limit_and_real_images(mess
         assert [image.url for image in images] == [
             f"https://example.org/{index}.png" for index in reversed(range(message_limit))
         ][:6]
-        assert all(image.raw == image_bytes() and image.source == "chat" for image in images)
+        assert all(image.raw == raw + bytes([message_limit - 1 - i]) and image.source == "chat" for i, image in enumerate(images))
         assert images[0].description == f"MaiBot 已识别图片 {message_limit - 1}"
 
     asyncio.run(run())

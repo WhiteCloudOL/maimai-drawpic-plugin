@@ -167,7 +167,10 @@ def test_candidate_collection_skips_page_artifacts_and_recovers_download_slots(m
 
         monkeypatch.setattr(materials, "download_image", download)
         context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=fetch), logger=logging.getLogger("search-test"))
-        images = await materials.MaterialSource(context, config).web("DeepSeek 吉祥物 鲸鱼 参考图")
+        source = materials.MaterialSource(context, config)
+        images = await source.web("DeepSeek 吉祥物 鲸鱼 参考图")
+        while more := await source.next_batch():
+            images.extend(more)
         fetch.assert_awaited_once_with(second)
         assert [image.url for image in images] == ["https://example.com/cover.webp", "https://example.com/article.png"]
         assert len(urls) == 8

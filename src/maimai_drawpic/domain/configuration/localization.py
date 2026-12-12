@@ -506,9 +506,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "빠른 멀티모달 모델을 권장합니다. 이미지 입력을 지원하는 작업 그룹이나 모델을 선택하세요.",
     ),
     "ReferenceConfig.material_vision_timeout_seconds": (
-        "Default: 60 seconds. Range: 30–300 seconds, subject to the remaining material preparation time.",
-        "既定値は60秒、設定範囲は30～300秒です。残りの素材準備時間が上限になります。",
-        "기본값은 60초이며 30~300초로 설정할 수 있습니다. 남은 소재 준비 시간을 넘길 수 없습니다.",
+        "Defaults to 60 seconds, adjustable from 30 to 300. Also applies to text classification.",
+        "既定値は60秒で、30～300秒に設定できます。テキストの分類にも適用されます。",
+        "기본값은 60초이며 30~300초로 설정할 수 있습니다. 텍스트 분류에도 적용됩니다.",
     ),
     "ReferenceConfig.material_vision_attempts": (
         "Default: 3 attempts, including the first. Allowed range: 1–4. A mismatch moves on to the next image.",

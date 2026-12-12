@@ -1,11 +1,15 @@
 """当前真实会话的有界图片读取，复用既有消息图片解析。"""
 
-from typing import Any, List
+from hashlib import sha256
+from io import BytesIO
+from PIL import Image
+from typing import Any, Dict, List
 import asyncio
 
 from ...domain.references import ReferenceImage
 from ...domain.task_errors import TaskRequestError
-from ...interfaces.chat.message_images import decode_image_base64, extract_source_images_from_message
+from ...infrastructure.media.images import check_image_dimensions
+from ...interfaces.chat.message_images import SourceImageInput, decode_image_base64, extract_source_images_from_message
 
 
 async def read_chat_materials(ctx: Any, stream_id: str, *, message_limit: int) -> List[ReferenceImage]:
@@ -20,24 +24,52 @@ async def read_chat_materials(ctx: Any, stream_id: str, *, message_limit: int) -
 
     def collect() -> List[ReferenceImage]:
         result: List[ReferenceImage] = []
+        seen = set()
+        total = 0
+        invalid = 0
         for message in reversed(response):
-            descriptions = {}
-            for key in ("raw_message", "message_segments"):
-                for segment in message.get(key, []):
+            if message.get("session_id") and message["session_id"] != stream_id:
+                continue
+            segments: Dict[str, SourceImageInput] = {}
+            descriptions: Dict[str, str] = {}
+            for key in ("message_segments", "raw_message"):
+                items = message.get(key)
+                if not isinstance(items, list):
+                    continue
+                for segment in items:
                     if not isinstance(segment, dict) or segment.get("type") != "image":
                         continue
-                    description = segment.get("data")
-                    if not isinstance(description, str) or not description.strip() or "识别中" in description:
+                    try:
+                        sources = extract_source_images_from_message({"message_segments": [segment]})
+                    except ValueError:
+                        invalid += 1
                         continue
-                    for source in extract_source_images_from_message({"message_segments": [segment]}):
-                        descriptions[source.base64_data] = description.strip()[:2000]
-            for source in extract_source_images_from_message(message):
-                raw = decode_image_base64(source.base64_data)
-                result.append(ReferenceImage(raw, "chat", url=source.url, description=descriptions.get(source.base64_data, "")))
-                if sum(len(image.raw) for image in result) > 40 * 1024 * 1024:
-                    raise TaskRequestError("MATERIAL_LIMIT_EXCEEDED", "聊天候选素材总计超过 40 MiB")
+                    for source in sources:
+                        data = source.base64_data
+                        if data not in segments or source.url:
+                            segments[data] = source
+                        description = segment.get("data")
+                        if isinstance(description, str) and description.strip() and "识别中" not in description:
+                            descriptions[data] = description.strip()[:2000]
+            for data, source in segments.items():
+                try:
+                    raw = decode_image_base64(data)
+                    digest = sha256(raw).digest()
+                    if digest in seen or total + len(raw) > 40 * 1024 * 1024:
+                        continue
+                    with Image.open(BytesIO(raw)) as image:
+                        check_image_dimensions(image)
+                        image.load()
+                except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+                    invalid += 1
+                    continue
+                seen.add(digest)
+                total += len(raw)
+                result.append(ReferenceImage(raw, "chat", url=source.url, description=descriptions.get(data, "")))
                 if len(result) == 6:
                     return result
+        if invalid and not result:
+            raise TaskRequestError("CHAT_MATERIAL_UNAVAILABLE", "聊天中的候选图片无法读取，请重新发送原图")
         return result
 
     return await asyncio.to_thread(collect)
