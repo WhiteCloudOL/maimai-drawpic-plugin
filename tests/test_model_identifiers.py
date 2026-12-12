@@ -229,6 +229,8 @@ def test_only_unusable_models_still_allow_load_and_reload(tmp_path, make_plugin)
     asyncio.run(run())
     logs = (store.path.parent / "logs/drawpic.log").read_text(encoding="utf-8")
     assert logs.count("models 第 1 项") == 1 and "WARNING" in logs and "migration_backups" in logs
+    repair = next(line for line in logs.splitlines() if "models 第 1 项" in line)
+    assert "migration_backups" in repair and str(store.path.parent) not in repair and "[LONG_DATA_REDACTED]" not in repair
     assert "fixture-private-key" not in logs
 
 

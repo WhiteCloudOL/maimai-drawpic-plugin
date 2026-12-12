@@ -14,6 +14,7 @@
 - 改写和审核会丢弃超时或取消后返回的结果。联动 API 单独标明英文改写超时或失败。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 - 默认审核模板按普通群聊的全年龄标准判断，增加通过和拒绝的示例输出，保留自定义规则。两类审核默认输出上限提高到 1024 tokens，已保存的值不变。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 - 审核可识别常见标点、括号、Markdown 和 JSON。格式错误或结论冲突时，重试会要求模型只返回一个单词。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
+- 修复旧模型配置时，日志会注明备份在插件数据目录下的 `migration_backups` 文件夹，避免长路径被整段隐藏。
 
 ## 2.3.6
 
