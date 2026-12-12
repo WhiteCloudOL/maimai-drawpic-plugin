@@ -6,6 +6,7 @@ import aiohttp
 from ...domain.errors import ProviderError, ProviderOutcomeUnknown, ProviderRequestError, ProviderResultError, ProviderSubmittedError
 from .types import ImageRequestAttempt
 from .admission import update_task_owned
+from .prompts import PromptRewriteError
 from ...domain.task_errors import TaskRequestError, provider_task_error
 
 
@@ -94,7 +95,7 @@ class RequestAttemptRunnerMixin:
                         len(source_image_bytes_list),
                     )
                     return images, attempt, errors
-                except TaskRequestError:
+                except (TaskRequestError, PromptRewriteError):
                     raise
                 except Exception as exc:
                     if isinstance(exc, ProviderError):

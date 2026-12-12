@@ -1,7 +1,6 @@
 """NAI 多角色反向词的归属、实例开关和改写失败边界，不访问真实平台。"""
 
 from copy import deepcopy
-from types import SimpleNamespace
 from unittest.mock import AsyncMock
 import asyncio
 import base64
@@ -55,10 +54,61 @@ def test_english_rewrite_applies_workspace_model_token_and_timeout_settings(make
                 await asyncio.Future()
 
             capability.side_effect = stall
-            monkeypatch.setattr(module("application.drawing.prompts"), "asyncio", SimpleNamespace(timeout=expire_rewrite))
+            monkeypatch.setattr(module("application.llm"), "timeout", expire_rewrite)
             with pytest.raises(RuntimeError, match="英文提示词改写超时，超过 120 秒"):
                 await service.rewrite_prompt_to_english_if_needed("猫", "novelai", "NAI/nai-diffusion-3")
             assert observed_timeouts == [120]
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("scenario,code", [
+    ("cancel", "CANCELLED"),
+    ("late_result", "PROMPT_REWRITE_TIMEOUT"),
+    ("invalid_model", "PROMPT_REWRITE_FAILED"),
+    ("invalid_text", "PROMPT_REWRITE_FAILED"),
+])
+def test_rewrite_failure_stops_before_generation(make_plugin, monkeypatch, scenario, code):
+    async def run():
+        plugin = make_plugin(False)
+        await plugin.on_load()
+        try:
+            await add_provider(
+                plugin, "novelai", "NAI", models=["nai-diffusion-3"],
+                negative_prompt_enabled=False, rewrite_prompt_to_english=True,
+            )
+            entered = asyncio.Event()
+
+            async def rewrite(*args, **kwargs):
+                entered.set()
+                if scenario == "invalid_model":
+                    return {"success": False, "error": "unknown model fixture-key"}
+                if scenario == "invalid_text":
+                    return {"success": True, "response": "仍然不是英文"}
+                try:
+                    await asyncio.Event().wait()
+                except asyncio.CancelledError:
+                    return {"success": True, "response": "a cat"}
+
+            if scenario == "late_result":
+                monkeypatch.setattr(module("application.llm"), "timeout", lambda seconds: asyncio.timeout(0))
+            monkeypatch.setattr(plugin.ctx.llm, "generate", rewrite)
+            generate = AsyncMock(return_value=[image_bytes()])
+            monkeypatch.setattr(module("infrastructure.providers.novelai").NovelAIImage, "generate_images", generate)
+            service = plugin._require_draw_service()
+            receipt = await plugin.drawpic_submit("猫")
+            await asyncio.wait_for(entered.wait(), 2)
+            if scenario == "cancel":
+                await plugin.drawpic_cancel(receipt["task_id"])
+            await asyncio.gather(*tuple(service.background_tasks), return_exceptions=True)
+            result = await plugin.drawpic_task(receipt["task_id"])
+            assert result["status"] == ("cancelled" if scenario == "cancel" else "failed")
+            assert result["error"]["code"] == code
+            assert "fixture-key" not in result["error"]["message"]
+            assert not result["generation_completed"]
+            generate.assert_not_awaited()
         finally:
             await plugin.on_unload()
 
@@ -263,6 +313,7 @@ def test_novelai_character_rewrite_failure_reports_index_and_stops_generation(ma
             result = await plugin.drawpic_task(receipt["task_id"])
             assert result["status"] == "failed"
             assert "第 2 个角色反向提示词英文改写失败" in result["message"]
+            assert result["error"]["code"] == "PROMPT_REWRITE_FAILED"
             assert "fixture-key" not in result["message"]
             assert "role_index=2" in caplog.text
             assert "fixture-key" not in caplog.text

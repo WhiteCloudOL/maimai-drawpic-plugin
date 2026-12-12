@@ -724,6 +724,7 @@ async def resume_drawing(ctx, saved, wait_seconds=120):
 | `REFERENCE_LIMIT_EXCEEDED` / `MATERIAL_LIMIT_EXCEEDED` | 图数或体积超限；减少输入 |
 | `SOURCE_IMAGE_REQUIRED` / `TASK_MODE_CONFLICT` | 缺少真实图或新参考请求与显式模式冲突 |
 | `MODERATION_REJECTED` | 提示词/图片审核拒绝，停止任务 |
+| `PROMPT_REWRITE_TIMEOUT` / `PROMPT_REWRITE_FAILED` | 英文改写超时或失败，本次尝试未向绘图平台提交。检查改写模型、超时和输出上限 |
 | `UPSTREAM_UNCONFIRMED` / `RESTART_UNCONFIRMED` | 远端受理结果未知或重启中断；核对提供商/聊天记录，禁止自动重画 |
 | `UPSTREAM_UNREACHABLE` / `UPSTREAM_REJECTED` | 明确连接不可达或提供商拒绝；读取具体 retry 字段 |
 | `RESULT_NOT_READY` / `RESULT_EXPIRED` / `RESULT_UNAVAILABLE` | 暂无结果、已过期、未能缓存或原图文件不完整。可查询原任务核对生成状态 |

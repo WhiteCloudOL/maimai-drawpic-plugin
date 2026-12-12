@@ -1,12 +1,19 @@
 from typing import Optional
-import asyncio
 import re
 import unicodedata
 
-from ..llm import resolve_llm_route
-from ..moderation import DrawpicModerationService
+from ..llm import generate_with_deadline, resolve_llm_route
 from ...domain.errors import ProviderRequestError
 from ...domain.styles import deduplicate_negative_prompt
+from ...infrastructure.http import sanitize_provider_text
+
+
+class PromptRewriteError(RuntimeError):
+    """英文改写未完成，本次尝试尚未请求绘图平台。"""
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
 
 
 class PromptReviewMixin:
@@ -60,19 +67,20 @@ class PromptReviewMixin:
                 )
             )
             try:
-                async with asyncio.timeout(timeout):
-                    response = await self.ctx.llm.generate(
-                        rendered_prompt,
-                        **route,
-                        temperature=0.0,
-                        max_tokens=settings.prompt_rewrite_max_tokens,
-                        rpc_timeout_ms=timeout * 1000,
-                    )
+                response = await generate_with_deadline(
+                    self.ctx, rendered_prompt, **route, temperature=0.0,
+                    max_tokens=settings.prompt_rewrite_max_tokens, timeout_seconds=timeout,
+                )
             except TimeoutError:
-                raise RuntimeError(f"英文提示词改写超时，超过 {timeout} 秒") from None
-            rewritten_prompt = self._normalize_rewritten_prompt(
-                DrawpicModerationService._extract_llm_response(response)
-            )
+                raise PromptRewriteError("PROMPT_REWRITE_TIMEOUT", f"英文提示词改写超时，超过 {timeout} 秒") from None
+            except Exception as exc:
+                detail = sanitize_provider_text(exc) or type(exc).__name__
+                raise PromptRewriteError("PROMPT_REWRITE_FAILED", f"英文提示词改写失败：{detail}") from exc
+            if response.get("success") is not True:
+                detail = sanitize_provider_text(response.get("error") or "模型调用失败")
+                raise PromptRewriteError("PROMPT_REWRITE_FAILED", f"英文提示词改写失败：{detail}")
+            text = response.get("response") or response.get("content")
+            rewritten_prompt = self._normalize_rewritten_prompt(text if isinstance(text, str) else "")
             validation_error = self._get_english_prompt_validation_error(rewritten_prompt)
             if not validation_error:
                 self.ctx.logger.debug(
@@ -84,7 +92,7 @@ class PromptReviewMixin:
                 )
                 return rewritten_prompt
 
-        raise RuntimeError(f"英文提示词改写失败：{validation_error or '改写结果为空'}")
+        raise PromptRewriteError("PROMPT_REWRITE_FAILED", f"英文提示词改写失败：{validation_error or '改写结果为空'}")
 
     async def _rewrite_negative_prompt(
         self,
@@ -115,7 +123,9 @@ class PromptReviewMixin:
                 task_id, provider_name, model, role_index, type(exc).__name__, exc_info=True,
             )
             role_description = "" if role_index is None else f"第 {role_index} 个角色"
-            raise RuntimeError(f"{role_description}反向提示词英文改写失败：{exc}") from exc
+            code = exc.code if isinstance(exc, PromptRewriteError) else "PROMPT_REWRITE_FAILED"
+            detail = str(exc).removeprefix("英文提示词改写失败：")
+            raise PromptRewriteError(code, f"{role_description}反向提示词英文改写失败：{detail}") from exc
 
     @classmethod
     def _normalize_rewritten_prompt(cls, prompt: str) -> str:

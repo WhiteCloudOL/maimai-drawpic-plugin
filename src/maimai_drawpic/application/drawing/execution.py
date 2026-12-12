@@ -8,6 +8,7 @@ from ...domain.errors import ProviderError
 from ...domain.task_errors import TaskRequestError, delivery_unconfirmed_message, provider_task_error, task_error
 from ..references.service import ReferencePreparation
 from .admission import update_task_owned
+from .prompts import PromptRewriteError
 
 
 class ImageExecutionMixin:
@@ -319,6 +320,14 @@ class ImageExecutionMixin:
                 "绘图任务收到取消请求: task_id=%s task_type=%s model=%s", task_id, task_type, resolved_model
             )
             raise
+        except PromptRewriteError as exc:
+            message = self.task_store.sanitize_message(str(exc))
+            await _update_terminal(status="failed", message=message, error=task_error(exc.code, message))
+            await _notify_task_unsuccessful("failed", message)
+            self.ctx.logger.error(
+                "提示词改写终止: task_id=%s task_type=%s model=%s code=%s reason=%s",
+                task_id, task_type, self.router.config.general.prompt_rewrite_model, exc.code, message,
+            )
         except TaskRequestError as exc:
             message = self.task_store.sanitize_message(str(exc))
             await _update_terminal(status="failed", message=message, error=task_error(exc.code, message))
