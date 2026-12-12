@@ -4,7 +4,7 @@
 
 # 麦麦绘图
 
-![Plugin Version](https://img.shields.io/badge/Plugin-2.3.6-informational.svg) ![MaiBot](https://img.shields.io/badge/MaiBot-1.3.19%E2%80%931.4.99-blue.svg) ![MaiBot Plugin SDK](https://img.shields.io/badge/Plugin%20SDK-2.20.0%E2%80%932.23.0-blueviolet.svg) ![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)
+![Plugin Version](https://img.shields.io/badge/Plugin-2.3.7-informational.svg) ![MaiBot](https://img.shields.io/badge/MaiBot-1.3.19%E2%80%931.4.99-blue.svg) ![MaiBot Plugin SDK](https://img.shields.io/badge/Plugin%20SDK-2.20.0%E2%80%932.23.0-blueviolet.svg) ![License](https://img.shields.io/badge/License-AGPL--3.0-green.svg)
 
 **❤️为 MaiBot 提供多平台聚合绘图能力，内置现代化 WebUI 工作台与聊天指令支持❤️**
 
@@ -116,6 +116,10 @@ git clone https://github.com/WhiteCloudOL/maimai-drawpic-plugin.git
 聊天工具只使用工作台已开启的素材来源，Planner 的取材选项随开关更新。外部 API 需显式指定。取材最多识别 3 项需求、检查 12 张次候选。可在「素材来源」设置视觉识别超时（默认 60 秒，范围 30～300 秒）和素材准备总超时（默认 90 秒，范围 30～600 秒）。合并后最多 8 张源图、总计 40 MiB。识别模型可跟随 MaiBot 任务组或指定具体模型，建议选择快速多模态模型。
 
 自动取材默认最多加入一张图。在「预设参考 → 素材来源」启用「多图参考」并确认模型能力后，可为同一次绘图的多个需求加入素材。
+
+网络取材先核对已有图片，再按对象搜索。首轮未命中时，最多换一次关键词继续查找。单张图片下载失败会跳过，核对通过后才会交给绘图模型。
+
+在「绘图任务」的详情里可以删除单条记录，也可多选、跨页删除或清空已结束任务。应用搜索或状态筛选后，清空只影响筛选范围内的已结束任务。删除会一并移除生成原图、预览图和缩略图，不影响参考图库或已发到聊天的图片。
 
 仅明确允许的错误会按设置有限重试或切换备选；上游已受理或结果不确定时不重新生成。任务可查询进度或取消本地等待，取消不保证终止上游生成或计费。
 

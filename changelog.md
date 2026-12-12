@@ -1,15 +1,18 @@
 # 更新日志
 
-## 未发布
+## 2.3.7
 
 ### 主要功能
 
+- 绘图任务支持单条删除、跨页多选和按筛选范围清空，连同生成原图、预览图和缩略图一起清理。进行中的任务会保留。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 - 英文改写、内容审核和素材识别可从 MaiBot 读取任务组，包括 `fast_model`、`utils` 等，也可单独指定具体模型。英文改写和两类审核可分别调整输出上限。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 - 每日检查 MaiBot 和插件 SDK 的正式版本，兼容测试通过后自动发布补丁。
 - 统一提示词审核和图片审核的表单排版。手机端常驻保存按钮，切换绘图模式时保留已有预览。
 
 ### 细节与修复
 
+- 网络取材支持相对图片链接、懒加载和多尺寸图片，分批下载并核对，首轮未命中时可换词再查。聊天取材跳过损坏和重复的图片。
+- 修复检索对象空格差异导致的识别失败。文字识别使用配置的超时，视觉识别遇到暂时性服务错误时可重试。
 - 英文改写按可配置的超时等待模型，默认 60 秒，修复模型仍在响应时被 30 秒 RPC 超时中断的问题。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 - 改写和审核会丢弃超时或取消后返回的结果。联动 API 单独标明英文改写超时或失败。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
 - 默认审核模板按普通群聊的全年龄标准判断，增加通过和拒绝的示例输出，保留自定义规则。两类审核默认输出上限提高到 1024 tokens，已保存的值不变。[#21](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/21)
