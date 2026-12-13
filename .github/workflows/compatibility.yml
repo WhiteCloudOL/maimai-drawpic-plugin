@@ -8,7 +8,7 @@ on:
       publish:
         description: 测试通过后发布兼容补丁
         type: boolean
-        default: false
+        default: true
 
 permissions:
   contents: read
