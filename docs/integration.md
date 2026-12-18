@@ -180,6 +180,8 @@ async def quick_draw(ctx, prompt, saved_request_id, reference_id=""):
 
 聊天工具的 `auto` 只读取宿主随本次调用传入的原始消息段，可提取文本、语音转写和提及对象。仅有模型填写的 `user_request`、宿主处理后的展示文本或图片描述时，会按 `off` 继续绘图，并清除本次自我选图 ID 和 tag。未填或填错模式也按 `off` 处理。明确的 `required` 可直接使用自我图库。
 
+聊天工具 `draw`、`edit_image` 和 `styled_draw` 的 `reference_options` 支持接收序列化成 JSON 文本的对象。解析后仍检查参考开关和选图权限。插件联动 API 继续使用字典参数。
+
 聊天工具优先使用本轮消息。宿主未传消息时，显式取材可用简短的 `user_request` 或绘图描述。聊天工具也可提供明确的 `web_reference_subject` 直接搜索。联动 API 的参考选项保持本节定义。
 
 外部联动 API 根据调用方的 `reference_options` 判断**画面是否包含机器人自身**。支持以下三个小写字符串：

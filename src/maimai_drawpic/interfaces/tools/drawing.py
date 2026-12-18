@@ -1,10 +1,11 @@
 """tools/drawing.py 的插件组件。"""
 
 from maibot_sdk import Tool
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Union
 
 from ...application.access import ChatAccessDenied
 from ...infrastructure.observability.redaction import outward_error
+from ...infrastructure.storage.platforms import parse_json_object
 from ..chat.access import chat_access_endpoint
 from ..chat.context import user_request_from_segments
 from ..chat.message_images import collect_command_source_image_inputs, decode_image_base64, find_source_image_inputs
@@ -15,10 +16,24 @@ class DrawingToolMixin:
     """tools/drawing.py 对应的插件行为。"""
 
     def _drawing_reference_options(
-        self, kwargs: Dict[str, Any], reference_options: Optional[Dict[str, Any]], *, prompt: str = "",
+        self, kwargs: Dict[str, Any], reference_options: Optional[Union[Dict[str, Any], str]], *, prompt: str = "",
     ) -> Dict[str, Any]:
         """自身识别只读取宿主本轮原话，素材取材沿用独立的请求文本。"""
-        values = dict(reference_options or {})
+        if reference_options is None:
+            values = {}
+        elif isinstance(reference_options, dict):
+            values = reference_options.copy()
+        elif isinstance(reference_options, str):
+            text = reference_options.strip()
+            if text in ("", "null"):
+                values = {}
+            else:
+                try:
+                    values = parse_json_object(text)
+                except (ValueError, RecursionError):
+                    raise ValueError("参考选项 reference_options 必须为 JSON 对象，且不超过 60 KiB") from None
+        else:
+            raise ValueError("参考选项 reference_options 必须为 JSON 对象")
         provided_request = values.get("user_request", "")
         if "multi_reference_confirmed" in values:
             raise ValueError("多图能力必须由用户确认，不能由聊天模型声明已确认")
@@ -82,7 +97,7 @@ class DrawingToolMixin:
         model: str = "",
         negative_prompt: str = "",
         style: str = "",
-        reference_options: Optional[Dict[str, Any]] = None,
+        reference_options: Optional[Union[Dict[str, Any], str]] = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """创建图片。"""
@@ -143,7 +158,7 @@ class DrawingToolMixin:
         model: str = "",
         negative_prompt: str = "",
         style: str = "",
-        reference_options: Optional[Dict[str, Any]] = None,
+        reference_options: Optional[Union[Dict[str, Any], str]] = None,
         **kwargs: Any,
     ) -> dict[str, Any]:
         """编辑图片。"""

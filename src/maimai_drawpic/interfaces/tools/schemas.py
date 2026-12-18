@@ -76,7 +76,7 @@ for schema in (DRAW_TOOL_PARAMETERS_SCHEMA, EDIT_IMAGE_TOOL_PARAMETERS_SCHEMA):
     schema["properties"]["style"] = {"type": "string", "description": "绘图预设的精确名称。用 none 跳过预设。"}
     schema["properties"]["reference_options"] = {
         **ChatReferenceOptions.model_json_schema(),
-        "description": "自我参考、预设参考图和取材选项。",
+        "description": "可选 JSON 对象。设置自我参考、预设参考图和取材；无需参考图时填 {\"self_reference\":\"off\",\"material_sources\":[]}。",
     }
     reference_fields = schema["properties"]["reference_options"]["properties"]
     reference_fields.pop("multi_reference_confirmed")

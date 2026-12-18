@@ -1,5 +1,11 @@
 # 更新日志
 
+## 未发布
+
+### 细节与修复
+
+- 修复聊天绘图工具收到 JSON 字符串形式的参考选项时报错的问题，三个绘图工具统一处理对象格式并校验无效输入。[#22](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/22)
+
 ## 2.3.8
 
 ### 主要功能

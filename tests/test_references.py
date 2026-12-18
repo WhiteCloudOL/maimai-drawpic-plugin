@@ -50,6 +50,200 @@ def test_disabled_self_reference_ignores_llm_selection(make_plugin, supplied):
     assert result == {"self_reference": "off", "material_sources": []}
 
 
+@pytest.mark.parametrize("supplied", [None, {}, "{}", "", "  ", "null"])
+def test_chat_reference_options_accept_empty_optional_value(make_plugin, supplied):
+    plugin = make_plugin(False)
+    values = plugin._drawing_reference_options({}, supplied)
+    assert values == {"self_reference": "off", "material_sources": []}
+
+
+@pytest.mark.parametrize("serialized", [False, True])
+@pytest.mark.parametrize("self_enabled", [False, True])
+@pytest.mark.parametrize("sources", [[], ["chat"], ["web"], ["chat", "web"]])
+def test_chat_reference_options_decode_json_before_applying_source_switches(make_plugin, serialized, self_enabled, sources):
+    plugin = make_plugin(False)
+    refs = plugin.config.general.references
+    refs.self_reference_enabled = self_enabled
+    refs.allow_chat_material_search = "chat" in sources
+    refs.allow_web_material_search = "web" in sources
+    selection = {"self_reference": "required", "self_reference_tags": ["冬装"], "material_sources": ["chat", "web"],
+                 "web_reference_subject": "甘雨"}
+    supplied = json.dumps(selection, ensure_ascii=False) if serialized else selection
+    values = plugin._drawing_reference_options({}, supplied, prompt="画甘雨")
+    parsed = module("domain.references").ChatReferenceOptions.model_validate(values)
+    assert parsed.self_reference == ("required" if self_enabled else "off")
+    assert parsed.self_reference_tags == (["冬装"] if self_enabled else [])
+    assert parsed.material_sources == sources
+    assert parsed.web_reference_subject == ("甘雨" if "web" in sources else "")
+    assert not sources or parsed.user_request == "画甘雨"
+    assert selection["material_sources"] == ["chat", "web"] and selection["self_reference_tags"] == ["冬装"]
+
+
+@pytest.mark.parametrize("supplied", [
+    "off", "{malformed}", "[]", "true", "123", '"{}"', ["off"],
+    [("self_reference", "required")], [], False, 0,
+    pytest.param('{"user_request":"' + "猫" * 22000 + '"}', id="oversized-json"),
+])
+def test_chat_reference_options_reject_invalid_objects_without_echoing_input(make_plugin, supplied):
+    plugin = make_plugin(False)
+    with pytest.raises(ValueError, match="参考选项 reference_options 必须为 JSON 对象"):
+        plugin._drawing_reference_options({}, supplied)
+
+
+def test_serialized_chat_reference_options_cannot_confirm_multi_reference(make_plugin):
+    plugin = make_plugin(False)
+    with pytest.raises(ValueError, match="多图能力必须由用户确认"):
+        plugin._drawing_reference_options({}, '{"multi_reference_confirmed":true}')
+
+
+@pytest.mark.parametrize("method,with_image", [
+    ("handle_draw", False), ("handle_styled_draw", False), ("handle_edit_image", True),
+])
+def test_serialized_chat_reference_options_reach_agnes_generation(make_plugin, monkeypatch, method, with_image):
+    from test_api_settings import provide_streams
+
+    async def run():
+        plugin = make_plugin(False)
+        config = plugin.get_plugin_config_data()
+        config["general"]["references"]["self_reference_enabled"] = True
+        config["general"]["failure_reason_enabled"] = False
+        plugin.set_plugin_config(config)
+        await plugin.on_load()
+        try:
+            provider_config = module("domain.configuration.platforms.agnes").AgnesModelConfig().model_dump(mode="json")
+            provider_config.update(api_key="fixture-agnes-key", models=["agnes-image-2.5-flash"])
+            saved = await plugin.workspace_provider_save(json.dumps({
+                "kind": "agnes", "name": "Drawing", "config": provider_config,
+            }), plugin._platform_store.revision)
+            assert saved["saved"], saved
+            provide_streams(plugin, monkeypatch)
+            raw = image_bytes()
+            if with_image:
+                await asyncio.to_thread(plugin._workspace().tasks.references.update,
+                                        revision=0, operation="save", name="默认图", tags=[], raw=raw)
+            post = AsyncMock(return_value={"data": [{"b64_json": base64.b64encode(raw).decode("ascii")}]})
+            monkeypatch.setattr(module("infrastructure.providers.agnes").AgnesImage, "_post_json", post)
+            llm = AsyncMock(side_effect=AssertionError("不应触发素材识别"))
+            monkeypatch.setattr(plugin.ctx.llm, "generate", llm)
+            stream_service = plugin._require_stream_service()
+            send = AsyncMock(return_value=1)
+            failure_notice = AsyncMock()
+            monkeypatch.setattr(stream_service, "send_generated_images_with_fallback", send)
+            monkeypatch.setattr(stream_service, "send_text_with_fallback", failure_notice)
+            stream = {"stream_id": "actual-stream", "group_id": "B" * 32, "platform": "qq"}
+            handler = getattr(plugin, method)
+            result = await handler("cat", reference_options='{"self_reference":', **stream)
+            assert not result["success"] and "参考选项 reference_options" in result["message"]
+            assert not plugin._task_store.snapshot()
+            post.assert_not_awaited()
+            failure_notice.assert_not_awaited()
+
+            options = json.dumps({"self_reference": "required" if with_image else "off", "material_sources": []})
+            result = await handler("cat", reference_options=options, **stream)
+            assert result["success"], result
+            await asyncio.gather(*tuple(plugin._require_draw_service().background_tasks))
+            assert plugin._task_store.get_task(result["task_id"]).status == "completed"
+            post.assert_awaited_once()
+            payload = post.await_args.args[1]
+            assert payload["model"] == "agnes-image-2.5-flash"
+            if with_image:
+                assert payload["extra_body"]["image"] == ["data:image/png;base64," + base64.b64encode(raw).decode("ascii")]
+            else:
+                assert "image" not in payload["extra_body"]
+            send.assert_awaited_once()
+            llm.assert_not_awaited()
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind, adapter, model, supports_edit", [
+    ("openai", "openai.OpenaiImage", "gpt-image-2.5", True),
+    ("google", "gemini.GoogleImage", "gemini-3.1-flash-image", True),
+    ("aliyun", "aliyun.AliyunImage", "qwen-image-3.0", True),
+    ("volcengine", "volcengine.VolcengineImage", "doubao-seedream-5-0-flash-260915", True),
+    ("siliconflow", "siliconflow.SiliconFlowImage", "Kwai-Kolors/Kolors", True),
+    ("zhipu", "zhipu.ZhipuImage", "glm-image", False),
+    ("minimax", "minimax.MiniMaxImage", "MiniMax-H3-Image", True),
+    ("novelai", "novelai.NovelAIImage", "nai-diffusion-5-full", True),
+    ("comfyui", "comfyui.ComfyUIImage", "comfyui", True),
+    ("agnes", "agnes.AgnesImage", "agnes-image-2.5-flash", True),
+])
+@pytest.mark.parametrize("self_enabled", [False, True])
+def test_reference_option_formats_preserve_platform_routing_and_switches(
+    make_plugin, monkeypatch, kind, adapter, model, supports_edit, self_enabled,
+):
+    from test_api_settings import provide_streams
+
+    async def run():
+        plugin = make_plugin(False)
+        config = plugin.get_plugin_config_data()
+        config["general"]["references"].update(self_reference_enabled=self_enabled,
+                                               allow_chat_material_search=False, allow_web_material_search=False)
+        config["general"].update(failure_reason_enabled=False, group_quota_enabled=False)
+        plugin.set_plugin_config(config)
+        await plugin.on_load()
+        try:
+            store = module("infrastructure.storage.platforms").WorkspaceConfigStore
+            provider_config = store.platform_model(kind)().model_dump(mode="json")
+            provider_config["enabled"] = True
+            if "rewrite_prompt_to_english" in provider_config:
+                provider_config["rewrite_prompt_to_english"] = False
+            if "api_key" in provider_config:
+                provider_config["api_key"] = "fixture-key"
+            if "models" in provider_config:
+                provider_config["models"] = [model]
+            saved = await plugin.workspace_provider_save(json.dumps({
+                "kind": kind, "name": "Drawing", "config": provider_config,
+            }), plugin._platform_store.revision)
+            assert saved.get("saved"), saved
+            provide_streams(plugin, monkeypatch)
+            raw = image_bytes()
+            gallery = await asyncio.to_thread(plugin._workspace().tasks.references.update,
+                                              revision=0, operation="save", name="默认图", tags=[], raw=raw)
+            selection = {"self_reference": "required", "self_reference_ids": [gallery["assets"][0]["id"]],
+                         "material_sources": ["chat", "web"], "web_reference_subject": "甘雨"}
+            module_name, class_name = adapter.split(".")
+            provider_class = getattr(module(f"infrastructure.providers.{module_name}"), class_name)
+            draw = AsyncMock(return_value=[raw])
+            edit = AsyncMock(return_value=[raw])
+            monkeypatch.setattr(provider_class, "generate_images", draw)
+            monkeypatch.setattr(provider_class, "edit_images", edit)
+            if kind == "aliyun":
+                monkeypatch.setattr(provider_class, "edit_images_with_urls", edit)
+            recognize = AsyncMock(side_effect=AssertionError("关闭的素材来源不应调用识别模型"))
+            monkeypatch.setattr(plugin.ctx.llm, "generate", recognize)
+            monkeypatch.setattr(plugin._require_stream_service(), "send_generated_images_with_fallback", AsyncMock(return_value=1))
+            stream = {"stream_id": "actual-stream", "group_id": "B" * 32, "platform": "qq"}
+            for options in (selection, json.dumps(selection)):
+                result = await plugin.handle_draw("cat", reference_options=options, **stream)
+                if self_enabled and not supports_edit:
+                    assert not result["success"] and "不支持图生图" in result["message"]
+                    assert plugin._task_store.get_task_count() == 0
+                    continue
+                assert result["success"], result
+                await asyncio.gather(*tuple(plugin._require_draw_service().background_tasks))
+                record = plugin._task_store.get_task(result["task_id"])
+                assert record.status == "completed" and record.task_type == ("edit_image" if self_enabled else "draw")
+                assert record.model == f"Drawing/{model}"
+            recognize.assert_not_awaited()
+            if self_enabled and supports_edit:
+                draw.assert_not_awaited()
+                assert edit.await_count == 2
+                assert all(call.args[1:3] == (model, [raw]) for call in edit.await_args_list)
+            elif self_enabled:
+                draw.assert_not_awaited()
+                edit.assert_not_awaited()
+            else:
+                edit.assert_not_awaited()
+                assert draw.await_count == 2 and all(call.args[1] == model for call in draw.await_args_list)
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("selection", [
     {}, {"self_reference": "auto"}, {"self_reference": True},
     {"self_reference": "auto", "self_reference_ids": ["missing"], "self_reference_tags": ["冬装"]},
@@ -83,11 +277,12 @@ def test_missing_host_message_only_disables_auto_for_explicit_material_search(ma
     assert parsed.self_reference == "off" and parsed.material_sources == sources and parsed.user_request == "画甘雨"
 
 
+@pytest.mark.parametrize("serialized", [False, True])
 @pytest.mark.parametrize("web_enabled, choice, expected", [
     (True, None, True), (True, ["web"], True), (True, [], False), (False, ["web"], False),
 ])
 def test_chat_search_uses_resolved_subject_without_original_or_second_text_model(
-    make_plugin, monkeypatch, web_enabled, choice, expected,
+    make_plugin, monkeypatch, web_enabled, choice, expected, serialized,
 ):
     from test_api_settings import provide_streams
 
@@ -116,7 +311,7 @@ def test_chat_search_uses_resolved_subject_without_original_or_second_text_model
             if choice is not None:
                 options["material_sources"] = choice
             result = await plugin.handle_draw(
-                "画 DeepSeek 娘", reference_options=options,
+                "画 DeepSeek 娘", reference_options=json.dumps(options) if serialized else options,
                 stream_id="actual-stream", user_id="A" * 32, group_id="B" * 32, platform="qq",
             )
             assert result["success"], result
@@ -193,6 +388,7 @@ def test_material_preparation_timeout_uses_workspace_setting(make_plugin, monkey
     asyncio.run(run())
 
 
+@pytest.mark.parametrize("serialized", [False, True])
 @pytest.mark.parametrize("message,expected,mode", [
     ({"processed_plain_text": "画你穿冬装的样子"}, "画你穿冬装的样子", "off"),
     ({"raw_message": [], "processed_plain_text": "图中是麦麦"}, "图中是麦麦", "off"),
@@ -202,10 +398,11 @@ def test_material_preparation_timeout_uses_workspace_setting(make_plugin, monkey
     ({"raw_message": [{"type": "text", "data": "画"}, {"type": "at", "data": {"target_user_nickname": "麦麦"}}]}, "画@麦麦", "auto"),
     ({"raw_message": [{"type": "voice", "data": "画你在海边"}]}, "画你在海边", "auto"),
 ])
-def test_tool_uses_current_message_instead_of_llm_rewritten_request(make_plugin, message, expected, mode):
+def test_tool_uses_current_message_instead_of_llm_rewritten_request(make_plugin, message, expected, mode, serialized):
     plugin = make_plugin(False)
     plugin.config.general.references.self_reference_enabled = True
-    values = plugin._drawing_reference_options({"message": message}, {"self_reference": "auto", "user_request": "LLM 改写的提示词"})
+    options = {"self_reference": "auto", "user_request": "LLM 改写的提示词"}
+    values = plugin._drawing_reference_options({"message": message}, json.dumps(options) if serialized else options)
     assert values["user_request"] == expected and values["self_reference"] == mode
 
 
