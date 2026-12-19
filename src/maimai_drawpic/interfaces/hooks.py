@@ -6,6 +6,7 @@ from typing import Any, Dict, List
 
 from ..application.access import ChatAccessDenied, access_restricted, require_chat_access
 from ..application.references.planner import drawing_reminder_items
+from ..domain.configuration.tool_prompts import DRAWING_TOOL_NAMES, PROMPT_DEFAULTS
 from .chat.message_images import cache_source_image_from_message
 from .tools.schemas import restrict_drawing_material_sources
 
@@ -29,15 +30,22 @@ class HookMixin:
         if item_schema_version != 1:
             raise ValueError(f"不支持的规划上下文版本：{item_schema_version}")
         refs = self.config.general.references
+        prompts = self.config.general.tool_prompts.model_dump()
         updated = drawing_reminder_items(items, tool_definitions, refs.self_keywords,
-                                        self_reference_enabled=refs.self_reference_enabled)
-        if updated is not None and access_restricted(self.config.general):
+                                        self_reference_enabled=refs.self_reference_enabled,
+                                        prompts=prompts, enabled_sources=refs.enabled_material_sources)
+        customized = any(
+            name in DRAWING_TOOL_NAMES and prompts[name] != PROMPT_DEFAULTS["zh-CN"][name]
+            for name in (tool.get("function", {}).get("name") for tool in tool_definitions)
+        )
+        if (updated is not None or customized) and access_restricted(self.config.general):
             context = await self._require_stream_service().existing_stream_context(session_id)
             try:
                 require_chat_access(self.config.general, context, self.ctx.logger)
             except ChatAccessDenied:
                 updated = None
-        restricted = restrict_drawing_material_sources(tool_definitions, self.config.general.references.enabled_material_sources)
+                prompts = None
+        restricted = restrict_drawing_material_sources(tool_definitions, refs.enabled_material_sources, prompts)
         if updated is None and restricted is None:
             return result
         return {**result, "modified_kwargs": {

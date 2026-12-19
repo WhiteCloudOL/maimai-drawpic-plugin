@@ -163,6 +163,99 @@ def test_planner_hook_respects_chat_access(make_plugin, monkeypatch):
     asyncio.run(run())
 
 
+def test_editable_tool_and_planner_prompts_save_reload_and_keep_protocol(make_plugin):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            snapshot = await plugin.workspace_bootstrap()
+            values = snapshot["settings"]
+            prompts = values["general"]["tool_prompts"]
+            config = module("domain.configuration.tool_prompts")
+            assert set(snapshot["tool_prompt_fields"]) == set(prompts)
+            for name in config.DRAWING_TOOL_NAMES:
+                prompts[name] = f"自定义{name}说明"
+            prompts["draw_status"] = ""
+            prompts["planner_reminder"] = "判断是否真的需要图片"
+            prompts["self_reminder"] = "结合天气与正在做的事情"
+            values["general"]["references"]["self_reference_prompt"] = "保留角色特征"
+            values["general"]["prompt_review_prompt"] = "自定义提示词审核标准"
+            values["general"]["image_review_prompt"] = "自定义图片审核标准"
+            saved = await plugin.workspace_settings_save(json.dumps(values), snapshot["revision"])
+            assert saved["saved"], saved
+            schema_module = module("interfaces.tools.schemas")
+            tools = [{"type": "function", "function": {
+                "name": name, "description": config.effective_prompt(name),
+                "parameters": getattr(schema_module, f"{name.upper()}_TOOL_PARAMETERS_SCHEMA"),
+            }} for name in config.DRAWING_TOOL_NAMES]
+            original = deepcopy(tools)
+            history = [user("帮我画自拍")]
+            result = await plugin.handle_drawing_keyword_reminder(
+                items=history, tool_definitions=tools, item_schema_version=1, session_id="real-session",
+            )
+            reminder = result["modified_kwargs"]["items"][-1]["parts"][0]["text"]
+            assert "判断是否真的需要图片" in reminder and "结合天气与正在做的事情" not in reminder
+            for tool in result["modified_kwargs"]["tool_definitions"]:
+                function = tool["function"]
+                name = function["name"]
+                assert function["description"] == config.effective_prompt(name, prompts)
+                assert function["description"].endswith(config.FIXED_RULES["zh-CN"][name])
+                if name in ("draw", "edit_image", "styled_draw"):
+                    assert function["parameters"]["properties"]["reference_options"]["properties"]["material_sources"]["maxItems"] == 0
+            assert tools == original and len(history) == 1
+            # 工具说明与关键词注入独立，普通请求仍使用已保存的工具说明。
+            ordinary = [user("你好")]
+            result = await plugin.handle_drawing_keyword_reminder(
+                items=ordinary, tool_definitions=tools, item_schema_version=1, session_id="real-session",
+            )
+            assert result["modified_kwargs"]["items"] == ordinary
+            assert result["modified_kwargs"]["tool_definitions"][-1]["function"]["description"] == config.FIXED_RULES["zh-CN"]["draw_status"]
+        finally:
+            await plugin.on_unload()
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            reloaded = (await plugin.workspace_bootstrap())["settings"]["general"]
+            assert reloaded["tool_prompts"] == prompts
+            assert reloaded["references"]["self_reference_prompt"] == "保留角色特征"
+            assert reloaded["prompt_review_prompt"] == "自定义提示词审核标准"
+            assert reloaded["image_review_prompt"] == "自定义图片审核标准"
+        finally:
+            await plugin.on_unload()
+    asyncio.run(run())
+
+
+def test_deferred_tool_prompt_customization_preserves_cached_search_results(make_plugin):
+    planner = module("application.references.planner")
+    prompts = make_plugin(False).config.general.tool_prompts.model_dump()
+    prompts.update(draw="根据当前对话绘制自然场景", self_reminder="关注天气和活动")
+    tool_search = [{"function": {"name": "tool_search"}}]
+    catalog = item("SystemMessageItem", "<system-reminder>\n以下工具当前未直接暴露给你，但可以通过 tool_search 工具发现并在后续轮次中使用：\n1. draw: 原说明\n2. other: 其他工具\n</system-reminder>", "system")
+    history = [catalog, user("画你的自拍")]
+    result = planner.drawing_reminder_items(history, tool_search, ["自拍"], prompts=prompts, self_reference_enabled=True)
+    assert result[:-1] == history
+    assert "根据当前对话绘制自然场景" in result[-1]["parts"][0]["text"]
+    assert "关注天气和活动" in result[-1]["parts"][0]["text"] and "self_reference=required" in result[-1]["parts"][0]["text"]
+    non_keyword = planner.drawing_reminder_items([catalog, user("你好")], tool_search, ["自拍"], prompts=prompts)
+    ordinary_text = non_keyword[-1]["parts"][0]["text"]
+    assert ordinary_text.startswith("[绘图工具说明]") and "根据当前对话绘制自然场景" in ordinary_text
+    assert "关键词只作提醒" not in ordinary_text and "关注天气和活动" not in ordinary_text
+    call = {**item("FunctionCallItem", "", "call"), "tool_call": {"func_name": "tool_search", "call_id": "search"}}
+    output = {**item("FunctionCallOutputItem", "", "result"), "call_id": "search", "tool_name": "tool_search",
+              "output": json.dumps({"matched_tool_names": ["draw", "other"]}), "success": True}
+    history.extend([call, output])
+    original = deepcopy(history)
+    result = planner.drawing_reminder_items(history, tool_search, ["自拍"], prompts=prompts, enabled_sources=["web"])
+    assert result[:-1] == original and history == original
+    text = result[-1]["parts"][0]["text"]
+    assert "根据当前对话绘制自然场景" in text and '["web"]' in text
+    assert "关注天气和活动" not in text and "self_reference=off" in text
+    assert planner.drawing_reminder_items(result, tool_search, ["自拍"], prompts=prompts) is None
+    unavailable = deepcopy(history)
+    unavailable[0]["parts"][0]["text"] = catalog["parts"][0]["text"].replace("1. draw: 原说明\n", "")
+    assert planner.drawing_reminder_items(unavailable, tool_search, ["自拍"], prompts=prompts) is None
+
+
 @pytest.mark.parametrize("model,expected", [
     ("vlm", {"task_name": "vlm"}),
     ("task:vlm", {"task_name": "vlm"}),

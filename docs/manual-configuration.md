@@ -273,6 +273,7 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
 - `self_reference_enabled`：开启后才允许使用机器人自身图库；`self_names` 填当前机器人的名称、别称，供原始请求的自身指向识别使用。
 - `self_reference_prompt` 在任务实际使用自我参考图时加入一次。省略时使用代码中的默认提示词，空字符串可停用。
 - `self_keywords`：界面中的“触发关键词”，保留原字段名以兼容已有设置。最多 32 项，每项 1～80 字符，默认 `自拍`、`画`、`绘图`；可以添加绘图意图词，不限于机器人名字。MaiBot 放行本轮规划后，仅对当前最新用户发言做不区分大小写的包含匹配，命中时追加绘图判断提醒；不会在收消息时唤醒回复，也不会直接调用工具或认定主体为机器人。留空关闭提醒，已有自定义词保留。
+- `general.tool_prompts`：可选对象，字段 `draw`、`edit_image`、`styled_draw`、`draw_styles`、`draw_status`、`planner_reminder`、`self_reminder` 分别控制工具行为说明和 Planner 提醒正文。未配置的字段使用默认值。固定调用规则及审核输出格式不存入配置文件。建议从工作台的“提示词设置”修改。
 - `self_reference_ids`：留空时按 tag 从自我图库选一张，无命中时使用默认图。指定单张可固定形象；多张应通过工作台选择和确认。
 - `allow_chat_material_search`、`allow_web_material_search`：两个独立开关，默认均为 `false`。聊天仅在明确接续前图时读取当前聊天；网络仅为具体角色、特定物件或明确找参考图的请求搜索。外部 API 调用还须逐次选择来源，见 [API 文档](integration.md#参考与素材选项)。
 - `material_model` 默认用 `vlm` 跟随视觉任务，也接受 `task:vlm`。其他任务组选用 `task:任务组名`，指定模型保存为 `model:名称`。旧的普通名称仍按具体模型读取。建议选择支持图片输入的快速多模态模型。

@@ -7,6 +7,7 @@ from typing import List
 from .types import AccessListMode, CommandReplyMode, ProxyScheme, QuotaPeriodMode, validate_llm_selection
 from .references import ReferenceConfig
 from .review_templates import IMAGE_REVIEW, PROMPT_REVIEW, upgrade_review_template
+from .tool_prompts import ToolPromptConfig
 
 
 class PluginSectionConfig(PluginConfigBase):
@@ -24,7 +25,7 @@ class PluginSectionConfig(PluginConfigBase):
         },
     )
     config_version: str = Field(
-        default="2.57.0",
+        default="2.58.0",
         description="配置版本",
         json_schema_extra={
             "hint": "配置版本",
@@ -67,6 +68,7 @@ class GeneralConfig(PluginConfigBase):
     """通用配置。"""
 
     references: ReferenceConfig = Field(default_factory=ReferenceConfig, description="自我参考与素材来源", json_schema_extra={"label": "参考素材"})
+    tool_prompts: ToolPromptConfig = Field(default_factory=ToolPromptConfig, json_schema_extra={"label": "提示词设置"})
 
     __ui_label__ = "通用配置"
     __ui_order__ = 1
@@ -382,9 +384,9 @@ class GeneralConfig(PluginConfigBase):
         description="提示词审核模板，支持 {user_prompt} 占位符",
         json_schema_extra={
             "label": "提示词审核模板",
-            "hint": "默认按全年龄标准审核。用 {user_prompt} 引用绘图描述。请让模型明确返回 PASS 或 REJECT。",
+            "hint": "编辑审核标准。{user_prompt} 引用绘图描述，输出格式由插件自动附加。",
             "x-widget": "textarea",
-            "rows": 8,
+            "rows": 5,
             "order": 14,
         },
     )
@@ -438,9 +440,9 @@ class GeneralConfig(PluginConfigBase):
         description="生成图片审核模板，支持 {user_prompt} 占位符",
         json_schema_extra={
             "label": "生成图片审核模板",
-            "hint": "默认按全年龄标准审核实际画面。可用 {user_prompt} 引用绘图描述。请让模型明确返回 PASS 或 REJECT。",
+            "hint": "编辑图片审核标准。可用 {user_prompt} 引用绘图描述，输出格式由插件自动附加。",
             "x-widget": "textarea",
-            "rows": 8,
+            "rows": 5,
             "order": 16,
         },
     )

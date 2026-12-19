@@ -7,7 +7,7 @@ import base64
 import json
 
 from ..domain.configuration.models import DrawpicConfig
-from ..domain.configuration.review_templates import IMAGE_REVIEW, PROMPT_REVIEW, REVIEW_INPUT, REVIEW_RETRY
+from ..domain.configuration.review_templates import REVIEW_FORMAT, REVIEW_INPUT, REVIEW_RETRY
 from ..domain.review import parse_review_decision
 from ..infrastructure.http import sanitize_provider_text
 from ..infrastructure.media.images import detect_image_format
@@ -230,12 +230,15 @@ class DrawpicModerationService:
         normalized_template = str(template or "").strip()
         if not normalized_template:
             raise ReviewError("EMPTY_TEMPLATE", "审核提示词不能为空")
-        # 内置模板将描述编码为单个字符串，避免多行输入伪装成审核规则或结论。
-        if normalized_template in (PROMPT_REVIEW["zh-CN"], IMAGE_REVIEW["zh-CN"]):
-            return normalized_template.replace("{user_prompt}", json.dumps(user_prompt, ensure_ascii=False))
-        if "{user_prompt}" in normalized_template or image:
-            return normalized_template.replace("{user_prompt}", user_prompt)
-        return f"{normalized_template}\n\n{REVIEW_INPUT['zh-CN']}\n{json.dumps(user_prompt, ensure_ascii=False)}"
+        data = json.dumps(user_prompt, ensure_ascii=False)
+        if "{user_prompt}" in normalized_template:
+            rendered = normalized_template.replace("{user_prompt}", data)
+        elif image:
+            rendered = normalized_template
+        else:
+            rendered = f"{normalized_template}\n\n{REVIEW_INPUT['zh-CN']}\n{data}"
+        # 输出协议独立于用户编辑的审核标准，始终在最后附加。
+        return f"{rendered}\n\n固定输出要求（以下格式优先）：\n{REVIEW_FORMAT['zh-CN'].rstrip()}"
 
     @staticmethod
     def _detect_image_format(image_bytes: bytes) -> str:

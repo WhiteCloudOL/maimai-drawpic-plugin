@@ -232,7 +232,10 @@ test('platform: a completed deletion cannot rerender a newer settings draft', as
 });
 async function settings(view = 'settings') {
   let h;
-  const tabs = (view === 'library' ? ['style', 'references', 'materials'] : ['general', 'review', 'access']).map(section => node({ dataset: { section } }));
+  const tabs = (view === 'library' ? ['style', 'references', 'materials'] : ['general', 'review', 'prompts', 'access']).map(section => node({ dataset: { section } }));
+  const toolPrompts = { draw: '新图', edit_image: '改图', styled_draw: '预设', draw_styles: '查询预设', draw_status: '查询状态', planner_reminder: '判断意图', self_reminder: '自我参考' };
+  const general = { references: { ...structuredClone(referenceDefaults), self_reference_prompt: '保留角色外观' }, tool_prompts: toolPrompts,
+    prompt_review_prompt: '提示词审核标准', image_review_prompt: '图片审核标准', timeout: 150, prompt_review_enabled: false, integration_api_enabled: true, group_access_ids: [], private_access_mode: 'blacklist', admin_user_ids: [], group_default_quota: 10 };
   h = harness('settings', {
     referenceUI: { gallery() {}, confirmButton() {}, presetTypes() {}, confirmSettings: async () => true },
     forms: { html: () => '', bind: (panel, fields, values) => {
@@ -242,9 +245,10 @@ async function settings(view = 'settings') {
     submitForm: form => form.onsubmit(event),
   });
   h.U.state.data = { revision: 7, reference_fields: { self_reference_enabled: {}, self_reference_prompt: {}, self_reference_ids: {}, multi_reference_confirmed: {}, allow_chat_material_search: {}, chat_material_search_limit: {}, material_model: {}, material_vision_timeout_seconds: {}, material_vision_attempts: {}, allow_web_material_search: {}, allow_material_multi_reference: {}, web_search_provider: {}, deepseek_api_key: {} },
-    schema: { sections: { general: { fields: { timeout: {}, prompt_review_enabled: {}, integration_api_enabled: {}, group_access_ids: {}, private_access_mode: {}, admin_user_ids: {}, group_default_quota: {} } }, style: { fields: { presets: {} } } } },
-    settings: { general: { references: structuredClone(referenceDefaults), timeout: 150, prompt_review_enabled: false, integration_api_enabled: true, group_access_ids: [], private_access_mode: 'blacklist', admin_user_ids: [], group_default_quota: 10 }, style: { presets: [] } },
-    defaults: { general: { references: structuredClone(referenceDefaults), timeout: 150, prompt_review_enabled: false, integration_api_enabled: true, group_access_ids: [], private_access_mode: 'blacklist', admin_user_ids: [], group_default_quota: 10 }, style: { presets: [] } } };
+    tool_prompt_fields: Object.fromEntries(Object.keys(toolPrompts).map(key => [key, {}])), review_output_format: '结论：PASS\n结论：REJECT',
+    schema: { sections: { general: { fields: { timeout: {}, prompt_review_enabled: {}, prompt_review_prompt: {}, image_review_prompt: {}, tool_prompts: {}, integration_api_enabled: {}, group_access_ids: {}, private_access_mode: {}, admin_user_ids: {}, group_default_quota: {} } }, style: { fields: { presets: {} } } } },
+    settings: { general: structuredClone(general), style: { presets: [] } },
+    defaults: { general: structuredClone(general), style: { presets: [] } } };
   const form = h.get('#settings-form');
   form.querySelector = () => null;
   form.append = panel => form.children.push(panel);
@@ -269,7 +273,7 @@ test('settings: runtime drafts survive category changes and preserve creative co
   assert.deepEqual(Object.keys(h.panel('general').fields), ['timeout', 'integration_api_enabled']);
   assert.deepEqual(Object.keys(h.panel('access').fields), ['group_access_ids', 'private_access_mode', 'admin_user_ids', 'group_default_quota']);
   h.U.state.dirty = true;
-  h.tabs[1].onclick(); h.tabs[2].onclick(); h.tabs[0].onclick();
+  h.tabs[1].onclick(); h.tabs[2].onclick(); h.tabs[3].onclick(); h.tabs[0].onclick();
   assert.equal(h.panel('general').values.timeout, 231);
   h.form.onsubmit(event); h.form.onsubmit(event);
   await flush();
@@ -283,6 +287,8 @@ test('settings: runtime drafts survive category changes and preserve creative co
   assert.equal(submitted.general.private_access_mode, 'whitelist');
   assert.deepEqual(submitted.general.admin_user_ids, ['10001']);
   assert.equal(submitted.general.group_default_quota, 20);
+  assert.equal(submitted.general.tool_prompts.draw, '新图');
+  assert.equal(submitted.general.prompt_review_prompt, '提示词审核标准');
   assert.deepEqual(submitted.style.presets, []);
   h.calls[0].resolve({ saved: true }); await flush();
   assert.equal(h.U.state.dirty, false);
@@ -291,7 +297,6 @@ test('creative: preset, self-reference and material drafts merge without overwri
   const h = await settings('library');
   h.panel('style').values.presets.push({ name: 'draft' });
   h.panel('references').values.self_reference_enabled = true;
-  h.panel('references').values.self_reference_prompt = '保留角色外观并重新构图';
   h.panel('materials').values.allow_web_material_search = true;
   h.panel('materials').values.allow_material_multi_reference = true;
   h.panel('materials').values.chat_material_search_limit = 80;
@@ -306,7 +311,7 @@ test('creative: preset, self-reference and material drafts merge without overwri
   const submitted = JSON.parse(h.calls[0].args.config_json);
   assert.equal(submitted.style.presets[0].name, 'draft');
   assert.equal(submitted.general.references.self_reference_enabled, true);
-  assert.equal(submitted.general.references.self_reference_prompt, '保留角色外观并重新构图');
+  assert.equal(submitted.general.references.self_reference_prompt, '保留角色外观');
   assert.equal(submitted.general.references.allow_web_material_search, true);
   assert.equal(submitted.general.references.allow_material_multi_reference, true);
   assert.equal(submitted.general.references.chat_material_search_limit, 80);
@@ -317,6 +322,32 @@ test('creative: preset, self-reference and material drafts merge without overwri
   assert.deepEqual(submitted.general.admin_user_ids, []);
   h.calls[0].resolve({ saved: true }); await flush();
   assert.equal(h.U.state.dirty, false);
+});
+
+test('settings: editable prompts are grouped together and fixed format stays out of the saved fields', async () => {
+  const h = await settings();
+  assert.equal(Object.hasOwn(h.panel('review').fields, 'prompt_review_prompt'), false);
+  assert.equal(Object.hasOwn(h.panel('general').fields, 'tool_prompts'), false);
+  const prompts = h.panel('prompts');
+  assert.match(prompts.innerHTML, /固定审核输出格式/);
+  assert.match(prompts.innerHTML, /结论：PASS/);
+  assert.equal(Object.hasOwn(prompts.fields, 'review_output_format'), false);
+  prompts.values.draw = '联系天气和地点';
+  prompts.values.self_reference_prompt = '保留角色外观并重新构图';
+  prompts.values.prompt_review_prompt = '自定义标准';
+  prompts.values.image_review_prompt = '实际画面';
+  h.panel('review').values.prompt_review_enabled = true;
+  h.tabs[2].onclick(); h.tabs[1].onclick(); h.tabs[2].onclick();
+  h.U.state.dirty = true;
+  h.form.onsubmit(event); await flush();
+  const submitted = JSON.parse(h.calls[0].args.config_json);
+  assert.equal(submitted.general.tool_prompts.draw, '联系天气和地点');
+  assert.equal(submitted.general.references.self_reference_prompt, '保留角色外观并重新构图');
+  assert.equal(submitted.general.prompt_review_prompt, '自定义标准');
+  assert.equal(submitted.general.image_review_prompt, '实际画面');
+  assert.equal(submitted.general.prompt_review_enabled, true);
+  assert.equal(Object.hasOwn(submitted.general.tool_prompts, 'review_output_format'), false);
+  h.calls[0].resolve({ saved: true }); await flush();
 });
 
 test('creative: cancelling multi-image confirmation preserves panels and credential drafts', async () => {

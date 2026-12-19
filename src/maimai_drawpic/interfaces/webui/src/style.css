@@ -2138,6 +2138,8 @@ dialog::backdrop {
 .settings-disclosure > summary svg { width: 16px; height: 16px; color: var(--muted); }
 .settings-card-body { padding: 0 22px 22px; }
 .settings-card-body > .hint { margin-bottom: 18px; }
+.prompt-setting-link { margin: 0 0 18px; color: var(--accent); }
+.prompt-format pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; font-size: 13px; line-height: 1.7; padding: 14px; background: var(--soft); border: 1px solid var(--line); border-radius: 9px; color: var(--muted); }
 .shell:has(.settings-layout) main { padding-right: 104px; padding-bottom: 160px; }
 .shell:has(.settings-layout) .page-actions { position: fixed; z-index: 5; right: 24px; bottom: max(24px, env(safe-area-inset-bottom, 0px)); display: flex; flex-direction: column; align-items: center; gap: 18px; width: 52px; padding: 0; border: 0; background: transparent; box-shadow: none; }
 .shell:has(.settings-layout) .page-actions > .button { position: relative; min-height: 52px; height: 52px; width: 52px; padding: 0; border-radius: 50%; flex: none; justify-content: center; box-shadow: 0 6px 20px #34232520; }
@@ -2250,6 +2252,7 @@ body:has(.settings-layout) #toast { bottom: 100px; }
   .studio-submit .button { width: 100%; }
   .studio-empty.placeholder-art { min-height: 300px; }
   .settings-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; padding-bottom: 14px; }
+  .settings-tabs:has(#settings-tab-prompts) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .settings-tab { min-height: 44px; justify-content: center; gap: 6px; padding: 9px 4px; font-size: 11px; white-space: nowrap; }
   .settings-tab > svg { width: 15px; height: 15px; }
   .settings-page-heading { flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }

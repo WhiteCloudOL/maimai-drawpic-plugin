@@ -8,6 +8,8 @@ from ...domain.configuration.models import DrawpicConfig, StylePresetConfig
 from ...domain.configuration.types import is_generation_task
 from ...domain.task_errors import TaskRequestError
 from ...domain.configuration.references import ReferenceWorkspaceSchema
+from ...domain.configuration.tool_prompts import ToolPromptWorkspaceSchema
+from ...domain.configuration.review_templates import REVIEW_FORMAT
 from ...domain.models.novelai_catalog import NOVELAI_PRESET_HINT, NOVELAI_PRESET_MODELS
 from ...domain.models.minimax_profiles import MINIMAX_MODELS, MINIMAX_PRESET_HINT
 from ...infrastructure.storage.platforms import (
@@ -144,6 +146,7 @@ class WorkspaceService:
         schema["sections"].pop("plugin", None)
         schema["sections"].pop("proxy", None)
         reference_schema = generate_plugin_config_schema(ReferenceWorkspaceSchema)["sections"]
+        prompt_schema = generate_plugin_config_schema(ToolPromptWorkspaceSchema)["sections"]
         bindings = reference_schema["bindings"]["fields"]["reference_bindings"]
         schema["sections"]["style"]["fields"]["presets"]["item_fields"]["reference_bindings"].update(
             item_type="object", item_fields=bindings["item_fields"],
@@ -157,6 +160,8 @@ class WorkspaceService:
             "defaults": _mask_secrets(defaults),
             "schema": schema,
             "reference_fields": reference_schema["references"]["fields"],
+            "tool_prompt_fields": prompt_schema["tool_prompts"]["fields"],
+            "review_output_format": REVIEW_FORMAT["zh-CN"].strip(),
             "deepseek_search_key_configured": bool(self.get_config().general.references.deepseek_api_key),
             "reference_assets": await asyncio.to_thread(self.tasks.references.snapshot),
             "catalog": [

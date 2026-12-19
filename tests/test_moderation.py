@@ -100,7 +100,7 @@ def test_review_templates_upgrade_only_known_defaults():
     for collection in (templates.PROMPT_REVIEW, templates.IMAGE_REVIEW):
         for locale in ("zh-CN", "en-US", "ja-JP"):
             assert collection[locale].count("{user_prompt}") == 1
-            assert all(token in collection[locale] for token in ("PASS", "REJECT"))
+            assert all(token not in collection[locale] for token in ("PASS", "REJECT"))
 
 
 @pytest.mark.parametrize(("locale", "approved", "rejected"), [
@@ -109,14 +109,13 @@ def test_review_templates_upgrade_only_known_defaults():
     ("ja-JP", "結論：PASS", "結論：REJECT\n理由：凄惨な流血描写が含まれています。"),
 ])
 def test_review_examples_are_complete_parseable_outputs(locale: str, approved: str, rejected: str):
-    for templates_by_language in (templates.PROMPT_REVIEW, templates.IMAGE_REVIEW):
-        template = templates_by_language[locale]
-        assert f"\n{approved}\n\n" in template and f"\n{rejected}\n\n" in template
-        assert Moderation._parse_review_response(approved).passed
-        denial = Moderation._parse_review_response(rejected)
-        assert not denial.passed and denial.reason
-        with pytest.raises(ReviewError):
-            Moderation._parse_review_response(template)
+    template = templates.REVIEW_FORMAT[locale]
+    assert f"\n{approved}\n\n" in template and f"\n{rejected}\n\n" in template
+    assert Moderation._parse_review_response(approved).passed
+    denial = Moderation._parse_review_response(rejected)
+    assert not denial.passed and denial.reason
+    with pytest.raises(ReviewError):
+        Moderation._parse_review_response(template)
 
 
 @pytest.mark.parametrize("image", [False, True])
@@ -125,12 +124,22 @@ def test_review_template_keeps_instructions_separate_from_user_data(image: bool)
     general = DrawpicConfig().general
     template = general.image_review_prompt if image else general.prompt_review_prompt
     rendered = Moderation._render_template(template, prompt, image=image)
-    assert json.loads(rendered.splitlines()[-1].split("：", 1)[1]) == prompt
-    assert rendered.splitlines()[:-1] == template.splitlines()[:-1]
+    assert json.loads(rendered.split("绘图描述：", 1)[1].splitlines()[0]) == prompt
+    assert rendered.startswith(template.replace("{user_prompt}", json.dumps(prompt, ensure_ascii=False)))
     assert rendered.splitlines().count("结论：PASS") == 1
-    assert Moderation._render_template("审查 {user_prompt}", prompt) == "审查 " + prompt
-    assert json.loads(Moderation._render_template("群规", prompt).splitlines()[-1]) == prompt
-    assert Moderation._render_template("只看图片", prompt, image=True) == "只看图片"
+    assert Moderation._render_template("审查 {user_prompt}", prompt).startswith("审查 " + json.dumps(prompt, ensure_ascii=False))
+    assert json.dumps(prompt, ensure_ascii=False) in Moderation._render_template("群规", prompt)
+    assert Moderation._render_template("只看图片", prompt, image=True).startswith("只看图片\n\n固定输出要求")
+    assert prompt not in Moderation._render_template("只看图片", prompt, image=True)
+    assert rendered.endswith(templates.REVIEW_FORMAT["zh-CN"].strip())
+
+
+def test_saved_review_format_is_separated_from_custom_rules():
+    legacy = templates.PROMPT_REVIEW["zh-CN"].replace("绘图描述：", templates.REVIEW_FORMAT["zh-CN"] + "绘图描述：")
+    config = DrawpicConfig.model_validate({"general": {"prompt_review_prompt": "自定义标准\n" + legacy}})
+    assert config.general.prompt_review_prompt == "自定义标准\n" + templates.PROMPT_REVIEW["zh-CN"]
+    rendered = Moderation._render_template(config.general.prompt_review_prompt, "画猫")
+    assert rendered.count("结论：PASS") == 1 and rendered.endswith(templates.REVIEW_FORMAT["zh-CN"].strip())
 
 
 @pytest.mark.parametrize("stage", ["prompt", "image"])

@@ -25,7 +25,7 @@ class PromptModerationConfig(PluginConfigBase):
         description="提示词审核模板，支持 {user_prompt} 占位符",
         json_schema_extra={
             "label": "提示词审核提示词",
-            "hint": "默认按全年龄标准审核。用 {user_prompt} 引用绘图描述。请让模型明确返回 PASS 或 REJECT。",
+            "hint": "编辑审核标准。{user_prompt} 引用绘图描述，输出格式由插件自动附加。",
             "input_type": "textarea",
             "order": 1,
         },
@@ -52,7 +52,7 @@ class ImageModerationConfig(PluginConfigBase):
         description="生成图片审核模板，支持 {user_prompt} 占位符",
         json_schema_extra={
             "label": "生成图片审核提示词",
-            "hint": "默认按全年龄标准审核实际画面。可用 {user_prompt} 引用绘图描述。请让模型明确返回 PASS 或 REJECT。",
+            "hint": "编辑图片审核标准。可用 {user_prompt} 引用绘图描述，输出格式由插件自动附加。",
             "input_type": "textarea",
             "order": 1,
         },

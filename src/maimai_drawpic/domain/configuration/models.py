@@ -14,6 +14,7 @@ from .common import (
 from .styles import StyleConfig as StyleConfig, StylePresetConfig as StylePresetConfig
 from .styles import ReferenceBindingConfig
 from .references import ReferenceConfig, migrate_legacy_material_timeout
+from .tool_prompts import ToolPromptConfig
 from .platforms.openai import (
     OpenAICompatibleInstanceConfig as OpenAICompatibleInstanceConfig,
     OpenAIModelConfig as OpenAIModelConfig,
@@ -72,6 +73,7 @@ apply_config_i18n(
         StyleConfig,
         ReferenceBindingConfig,
         ReferenceConfig,
+        ToolPromptConfig,
         ProxyConfig,
         OpenAICompatibleInstanceConfig,
         OpenAIModelConfig,

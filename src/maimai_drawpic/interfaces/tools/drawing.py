@@ -4,6 +4,7 @@ from maibot_sdk import Tool
 from typing import Any, Dict, Optional, Union
 
 from ...application.access import ChatAccessDenied
+from ...domain.configuration.tool_prompts import effective_prompt
 from ...infrastructure.observability.redaction import outward_error
 from ...infrastructure.storage.platforms import parse_json_object
 from ..chat.access import chat_access_endpoint
@@ -84,9 +85,7 @@ class DrawingToolMixin:
 
     @Tool(
         "draw",
-        description=(
-            "提交新图任务，完成后发到当前会话。明确接续、修改或重绘已有图时用 edit_image。"
-        ),
+        description=effective_prompt("draw"),
         parameters=DRAW_TOOL_PARAMETERS_SCHEMA,
     )
     @chat_access_endpoint
@@ -142,10 +141,7 @@ class DrawingToolMixin:
 
     @Tool(
         "edit_image",
-        description=(
-            "用户明确接续、修改或重绘时，提交图生图任务。可自动从本条或引用消息取真实源图。"
-            "缺源图或模型不支持图生图时返回原因，按配置决定是否通知会话。"
-        ),
+        description=effective_prompt("edit_image"),
         parameters=EDIT_IMAGE_TOOL_PARAMETERS_SCHEMA,
     )
     @chat_access_endpoint

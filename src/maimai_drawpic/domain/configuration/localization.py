@@ -3,6 +3,7 @@
 from collections.abc import Iterable
 from maibot_sdk import PluginConfigBase
 from typing import Dict, Tuple, Type
+from .tool_prompts import FIXED_RULES
 
 
 _LOCALES = ("en_US", "ja_JP", "ko_KR")
@@ -486,9 +487,9 @@ _OPENAI_MODE_HINTS = (
 
 
 _REVIEW_HINTS = (
-    "The default is suitable for all ages. Use {user_prompt} for the request and ask for PASS or REJECT.",
-    "既定は全年齢向けです。{user_prompt} で依頼文を挿入し、PASS または REJECT で回答させてください。",
-    "기본값은 전체 이용가 기준입니다. {user_prompt}로 요청을 넣고 PASS 또는 REJECT로 답하도록 하세요.",
+    "Edit the review criteria. Use {user_prompt} for the request. The output format is appended automatically.",
+    "審査基準を編集します。{user_prompt} で依頼文を挿入します。出力形式は自動で追加されます。",
+    "검토 기준을 편집합니다. {user_prompt}로 요청을 넣습니다. 출력 형식은 자동으로 추가됩니다.",
 )
 
 _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
@@ -857,11 +858,13 @@ _FIELD_HINT_OVERRIDES.update({
 })
 
 _SECTION_TEXTS.update({
+    "ToolPromptConfig": (("Tool prompts", "ツールプロンプト", "도구 프롬프트"), ("Customize drawing guidance.", "描画の指示を編集します。", "그리기 지침을 편집합니다.")),
     "StyleConfig": (("Drawing presets", "描画プリセット", "그리기 프리셋"), ("Text-to-image and optional image-edit presets.", "文生図と任意の画像編集プリセット。", "텍스트 이미지 및 선택적 이미지 편집 프리셋.")),
     "ReferenceConfig": (("References and materials", "参照と素材", "참조 및 소재"), ("Self references and permitted sources.", "自身の参照画像と許可された素材元。", "자신의 참조 이미지와 허용된 소재 출처.")),
     "ReferenceBindingConfig": (("Reference image use", "参照画像の用途", "참조 이미지 용도"), ("Image and subject binding.", "画像と被写体の対応。", "이미지와 대상 연결.")),
 })
 _FIELD_LABELS.update({
+    "tool_prompts": ("Tool prompts", "ツールプロンプト", "도구 프롬프트"),
     "web_search_provider": ("Search service", "検索サービス", "검색 서비스"),
     "deepseek_api_key": ("DeepSeek API Key", "DeepSeek APIキー", "DeepSeek API 키"),
     "material_model": ("Recognition model", "識別モデル", "인식 모델"),
@@ -889,6 +892,24 @@ _FIELD_LABELS.update({
     "note": ("Use description", "用途の説明", "용도 설명"),
     "image_edit_presets_enabled": ("Enable image editing presets", "画像編集プリセットを有効化", "이미지 편집 프리셋 활성화"),
     "default_image_edit_preset": ("Default image editing preset", "画像編集の既定プリセット", "기본 이미지 편집 프리셋"),
+})
+
+_FIELD_LABEL_OVERRIDES.update({
+    "ToolPromptConfig.draw": ("New image · draw", "新規画像 · draw", "새 이미지 · draw"),
+    "ToolPromptConfig.edit_image": ("Edit image · edit_image", "画像編集 · edit_image", "이미지 편집 · edit_image"),
+    "ToolPromptConfig.styled_draw": ("Preset drawing · styled_draw", "プリセット描画 · styled_draw", "프리셋 그리기 · styled_draw"),
+    "ToolPromptConfig.draw_styles": ("List presets · draw_styles", "プリセット一覧 · draw_styles", "프리셋 목록 · draw_styles"),
+    "ToolPromptConfig.draw_status": ("Task status · draw_status", "タスク状態 · draw_status", "작업 상태 · draw_status"),
+    "ToolPromptConfig.planner_reminder": ("Drawing intent reminder", "描画意図の確認", "그리기 의도 알림"),
+    "ToolPromptConfig.self_reminder": ("Self-reference reminder", "自身の参照の確認", "자신 참조 알림"),
+})
+_FIELD_HINT_OVERRIDES.update({
+    f"ToolPromptConfig.{name}": (
+        "Fixed requirements: " + FIXED_RULES["en-US"][name],
+        "固定要件：" + FIXED_RULES["ja-JP"][name],
+        "도구 호출 형식과 필수 규칙은 자동으로 적용됩니다.",
+    )
+    for name in FIXED_RULES["zh-CN"]
 })
 
 _FIELD_HINT_OVERRIDES.update({

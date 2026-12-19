@@ -4,6 +4,7 @@ from maibot_sdk import Tool
 from typing import Any
 
 from ...application.access import ChatAccessDenied
+from ...domain.configuration.tool_prompts import effective_prompt
 from ..chat.access import chat_access_endpoint
 from ..chat.message_images import (
     SourceImageInput,
@@ -20,10 +21,7 @@ class StyleToolMixin:
 
     @Tool(
         "draw_styles",
-        description=(
-            "指定风格或询问风格列表时先用本工具。按 style_details.description 匹配需求，"
-            "从 styles 取精确名称，并用 preset_details.available_tasks 核对绘图模式。"
-        ),
+        description=effective_prompt("draw_styles"),
         parameters=DRAW_STYLES_TOOL_PARAMETERS_SCHEMA,
     )
     @chat_access_endpoint
@@ -60,10 +58,7 @@ class StyleToolMixin:
 
     @Tool(
         "styled_draw",
-        description=(
-            "按绘图预设生成图片。有风格需求时先用 draw_styles 选出预设，再填入 style。"
-            "有源图走图生图，否则走文生图。"
-        ),
+        description=effective_prompt("styled_draw"),
         parameters=STYLED_DRAW_TOOL_PARAMETERS_SCHEMA,
     )
     @chat_access_endpoint

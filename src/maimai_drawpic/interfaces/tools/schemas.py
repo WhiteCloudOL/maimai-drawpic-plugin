@@ -4,6 +4,7 @@ from copy import deepcopy
 from typing import Any, Dict, List, Optional
 
 from ...domain.references import ChatReferenceOptions
+from ...domain.configuration.tool_prompts import DRAWING_TOOL_NAMES, PROMPT_DEFAULTS, effective_prompt
 
 
 _MATERIAL_SOURCE_GUIDANCE = {
@@ -157,14 +158,19 @@ STYLED_DRAW_TOOL_PARAMETERS_SCHEMA["properties"]["reference_options"] = DRAW_TOO
 
 def restrict_drawing_material_sources(
     tool_definitions: List[Dict[str, Any]], enabled: List[str],
+    prompts: Optional[Dict[str, str]] = None,
 ) -> Optional[List[Dict[str, Any]]]:
-    """按当前配置收窄本轮绘图工具声明，保留已注册的完整参数格式。"""
-    if len(enabled) == len(_MATERIAL_SOURCE_GUIDANCE):
-        return None
+    """更新本轮工具说明及允许的素材来源，保留参数协议。"""
     updated = tool_definitions.copy()
     for index, tool in enumerate(tool_definitions):
         function = tool.get("function", {})
-        if function.get("name") not in ("draw", "edit_image", "styled_draw"):
+        name = function.get("name")
+        if name not in DRAWING_TOOL_NAMES:
+            continue
+        if prompts is not None and prompts[name] != PROMPT_DEFAULTS["zh-CN"][name]:
+            updated[index] = deepcopy(tool)
+            updated[index]["function"]["description"] = effective_prompt(name, prompts)
+        if name not in ("draw", "edit_image", "styled_draw"):
             continue
         options = function.get("parameters", {}).get("properties", {}).get("reference_options", {})
         fields = options.get("properties", {})
@@ -178,7 +184,8 @@ def restrict_drawing_material_sources(
         if allowed == choices and ("web" in allowed or "web_reference_subject" not in fields):
             continue
 
-        updated[index] = deepcopy(tool)
+        if updated[index] is tool:
+            updated[index] = deepcopy(tool)
         updated_fields = updated[index]["function"]["parameters"]["properties"]["reference_options"]["properties"]
         if "web" not in allowed:
             updated_fields.pop("web_reference_subject", None)

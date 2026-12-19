@@ -3,6 +3,7 @@
 from maibot_sdk import Tool
 from typing import Any
 
+from ...domain.configuration.tool_prompts import effective_prompt
 from ..chat.access import chat_access_endpoint
 from .schemas import DRAW_STATUS_TOOL_PARAMETERS_SCHEMA
 
@@ -12,7 +13,7 @@ class StatusToolMixin:
 
     @Tool(
         "draw_status",
-        description="查询后台绘图任务的状态。",
+        description=effective_prompt("draw_status"),
         parameters=DRAW_STATUS_TOOL_PARAMETERS_SCHEMA,
     )
     @chat_access_endpoint

@@ -2,13 +2,14 @@
   "use strict";
   const U = window.DrawpicUI,
     { state, $, e, icon, call, buttonAction, toast } = U;
-  const sections = { style: "绘图预设", references: "自我参考", materials: "素材来源", general: "运行设置", review: "内容审核", access: "权限额度" };
-  const sectionIcons = { style: "sparkles", references: "images", materials: "search", general: "sliders", review: "eye", access: "layers" };
-  const sourceSection = name => ["review", "access", "references", "materials"].includes(name) ? "general" : name;
+  const sections = { style: "绘图预设", references: "自我参考", materials: "素材来源", general: "运行设置", review: "内容审核", prompts: "提示词设置", access: "权限额度" };
+  const sectionIcons = { style: "sparkles", references: "images", materials: "search", general: "sliders", review: "eye", prompts: "pen", access: "layers" };
+  const sourceSection = name => ["review", "prompts", "access", "references", "materials"].includes(name) ? "general" : name;
+  const reviewPrompt = key => ["prompt_review_prompt", "image_review_prompt"].includes(key);
   const reviewField = key => /^(prompt|image)_review_/.test(key);
   const accessField = key => /^(group|private)_access_/.test(key) || /quota/.test(key) || ["admin_user_ids", "permission_enabled"].includes(key);
   const belongsToSection = (name, key) => name === "style" ||
-    (name === "references" ? key === "references" : key !== "references") &&
+    (name === "references" ? key === "references" : key !== "references") && key !== "tool_prompts" && !reviewPrompt(key) &&
     (name === "review" ? reviewField(key) : name === "access" ? accessField(key) : !reviewField(key) && !accessField(key));
 
   function fieldGroups(name, fields, values) {
@@ -30,8 +31,16 @@
       html += group("插件联动", key => key === "integration_api_enabled");
       html += group("高级设置", key => /unsupported_models$/.test(key) || key === "skip_image_url_ip_check", true);
     } else if (name === "review") {
+      html += '<button type="button" class="button ghost compact prompt-setting-link" data-prompt-settings>编辑审核模板 ' + icon("arrow") + '</button>';
       html += group("提示词审核", key => key.startsWith("prompt_review_"));
       html += group("生成图片审核", key => key.startsWith("image_review_"));
+    } else if (name === "prompts") {
+      html += group("绘图工具", key => ["draw", "edit_image", "styled_draw"].includes(key));
+      html += group("辅助工具", key => ["draw_styles", "draw_status"].includes(key));
+      html += group("Planner 提醒", key => ["planner_reminder", "self_reminder"].includes(key));
+      html += group("自我参考", key => key === "self_reference_prompt");
+      html += group("内容审核", reviewPrompt);
+      html += `<details class="settings-card settings-disclosure prompt-format"><summary><span>固定审核输出格式</span>${icon("chevron")}</summary><div class="settings-card-body"><pre>${e(state.data.review_output_format)}</pre></div></details>`;
     } else if (name === "access") {
       html += group("群聊访问", key => key.startsWith("group_access_"));
       html += group("私聊访问", key => key.startsWith("private_access_"));
@@ -45,7 +54,7 @@
   function referenceFields(fields, values) {
     const pick = keys => Object.fromEntries(Object.entries(fields).filter(([key]) => keys.includes(key)));
     return `<section class="settings-card"><div class="settings-card-heading"><h3>绘图识别</h3></div>${U.forms.html(pick(["self_keywords", "self_reference_enabled", "self_names"]), values)}</section>
-      <section class="settings-card">${U.forms.html(pick(["self_reference_prompt"]), values)}</section>
+      <button type="button" class="button ghost compact prompt-setting-link" data-prompt-settings>编辑自我参考提示词 ${icon("arrow")}</button>
       <section class="settings-card reference-library-card"><div data-self-gallery></div></section>
       <details class="settings-card settings-disclosure"><summary><span>固定参考组合</span><span class="disclosure-note">可选 ${icon("chevron")}</span></summary><div class="settings-card-body">${U.forms.html(pick(["self_reference_ids", "multi_reference_confirmed"]), values)}</div></details>`;
   }
@@ -53,7 +62,7 @@
     return `<section class="settings-card">${U.forms.html(fields, values)}</section>`;
   }
   async function showSettings(view) {
-    const keys = view === "library" ? ["style", "references", "materials"] : ["general", "review", "access"];
+    const keys = view === "library" ? ["style", "references", "materials"] : ["general", "review", "prompts", "access"];
     const preferred = view === "library" ? state.librarySection : state.settingsSection;
     let selected = keys.includes(preferred) ? preferred : keys[0];
     const revision = state.data.revision;
@@ -74,7 +83,12 @@
       panel.setAttribute("aria-labelledby", `settings-tab-${name}`);
       panel.hidden = name !== selected;
       const materialField = key => key.startsWith("allow_") || key.startsWith("material_") || ["chat_material_search_limit", "web_search_provider", "deepseek_api_key"].includes(key);
-      const fields = ["references", "materials"].includes(name) ? Object.fromEntries(Object.entries(state.data.reference_fields).filter(([key]) => name === "materials" ? materialField(key) : !materialField(key))) : Object.fromEntries(
+      const fields = name === "prompts" ? {
+        ...state.data.tool_prompt_fields,
+        self_reference_prompt: state.data.reference_fields.self_reference_prompt,
+        prompt_review_prompt: state.data.schema.sections.general.fields.prompt_review_prompt,
+        image_review_prompt: state.data.schema.sections.general.fields.image_review_prompt,
+      } : ["references", "materials"].includes(name) ? Object.fromEntries(Object.entries(state.data.reference_fields).filter(([key]) => name === "materials" ? materialField(key) : !materialField(key) && key !== "self_reference_prompt")) : Object.fromEntries(
         Object.entries(state.data.schema.sections[sourceSection(name)].fields)
           .filter(([key]) => belongsToSection(name, key)),
       );
@@ -84,7 +98,13 @@
       } else if (name === "materials") {
         values = values.references;
         panel.innerHTML = materialFields(fields, values);
-      } else panel.innerHTML = name === "style" ? U.forms.html(fields, values) : fieldGroups(name, fields, values);
+      } else {
+        if (name === "prompts") values = {
+          ...values.tool_prompts, self_reference_prompt: values.references.self_reference_prompt,
+          prompt_review_prompt: values.prompt_review_prompt, image_review_prompt: values.image_review_prompt,
+        };
+        panel.innerHTML = name === "style" ? U.forms.html(fields, values) : fieldGroups(name, fields, values);
+      }
       const old = $(`#${panel.id}`, form);
       if (old) old.replaceWith(panel);
       else form.append(panel);
@@ -108,6 +128,11 @@
       } else if (name === "style") {
         U.referenceUI.presetTypes(panel);
       }
+      const promptLink = $("[data-prompt-settings]", panel);
+      if (promptLink && ["review", "references"].includes(name)) promptLink.onclick = () => {
+        if (view === "settings") activate("prompts", true);
+        else { state.settingsSection = "prompts"; U.navigate("settings").catch(U.error); }
+      };
     }
     for (const name of keys)
       renderSection(name, structuredClone(working[sourceSection(name)]));
@@ -185,6 +210,11 @@
       const all = structuredClone(working);
       for (const name of ["general", "review", "access"]) if (readers[name]) Object.assign(all.general, readers[name]());
       for (const name of ["references", "materials"]) if (readers[name]) Object.assign(all.general.references, readers[name]());
+      if (readers.prompts) {
+        const { self_reference_prompt, prompt_review_prompt, image_review_prompt, ...toolPrompts } = readers.prompts();
+        Object.assign(all.general, { prompt_review_prompt, image_review_prompt, tool_prompts: toolPrompts });
+        all.general.references.self_reference_prompt = self_reference_prompt;
+      }
       if (readers.style) all.style = readers.style();
       if (clearSearchKey()) all.clear_deepseek_api_key = true;
       return all;
