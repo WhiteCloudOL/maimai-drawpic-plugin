@@ -1,8 +1,8 @@
 {
-  "base": "e4810eddf3b916ae40873789a46b26fa17b7a1c6",
-  "previous": "v2.3.7",
-  "version": "2.3.8",
-  "host_max": "1.4.99",
+  "base": "0203cadb597c5e883bfd9d0c7a6d9ebd882bf5e5",
+  "previous": "v2.3.10",
+  "version": "2.3.11",
+  "host_max": "1.5.99",
   "sdk_max": "2.24.0",
   "sdks": [
     "2.20.0",
@@ -16,9 +16,9 @@
         "commit": "c6429547af711555e3d4d1b8d04b413572cb616c"
       },
       {
-        "version": "1.4.11",
+        "version": "1.5.0",
         "sdk": "2.24.0",
-        "commit": "efa9bdfd15db291ffd4d1b861fa9b8bcd3f65b9c"
+        "commit": "63208b6c22e29d8a2918e9624ab1ee3222bbcee7"
       }
     ]
   },
