@@ -21,13 +21,13 @@
         <label class="inline-choice"${fromPreset ? " hidden" : ""}><input type="checkbox" role="switch" class="toggle" data-images-only>仅显示可能的绘图模型</label>
       </div>
       <div class="model-picker-results">
-        <div class="model-picker-summary">
+        <div class="model-picker-summary" role="group" aria-label="模型来源和筛选结果" tabindex="0">
           <p class="hint" data-count aria-live="polite"></p>
           <p class="hint" data-status role="status" aria-live="polite">正在获取模型…</p>
         </div>
         <div class="model-picker-list" data-model-list role="group" aria-label="${fromPreset ? "预设模型" : "接口返回的模型"}" tabindex="0"></div>
       </div>
-      <p class="hint model-picker-selection-hint">全选当前筛选结果；清空取消全部新勾选，已有模型保留。</p>
+      <p class="hint model-picker-selection-hint">全选只选当前筛选结果。清空选择会保留已有模型。</p>
     </div>
     <div class="modal-footer model-picker-footer">
       <div class="model-picker-toolbar">
@@ -48,23 +48,25 @@
     const current = () => dialog.isConnected && dialog.open && form.isConnected && version === state.modalVersion;
     function visibleModels() {
       const query = $("[data-search]", dialog).value.trim().toLocaleLowerCase();
+      const onlyImages = $("[data-images-only]", dialog).checked;
       return models.filter((model) =>
-        (!$("[data-images-only]", dialog).checked || model.image_candidate) &&
+        (!onlyImages || model.image_candidate) &&
         (!query || `${model.id} ${model.label}`.toLocaleLowerCase().includes(query)),
       );
     }
-    function updateCount() {
-      $("[data-count]", dialog).textContent = `显示 ${visibleModels().length} / ${models.length} 个 · 已选 ${selected.size} 个新模型`;
+    function updateCount(visible = visibleModels()) {
+      $("[data-count]", dialog).textContent = `显示 ${visible.length} / ${models.length} 个 · 已选 ${selected.size} 个新模型`;
       $("[data-apply]", dialog).disabled = selected.size === 0;
-      $("[data-select-visible]", dialog).disabled = !visibleModels().some((model) => !existing.has(model.id));
+      $("[data-select-visible]", dialog).disabled = !visible.some((model) => !existing.has(model.id));
       $("[data-clear-selection]", dialog).disabled = selected.size === 0;
     }
     function renderList() {
-      list.innerHTML = visibleModels().map((model) => {
+      const visible = visibleModels();
+      list.innerHTML = visible.map((model) => {
         const added = existing.has(model.id);
         return `<label class="model-picker-item"><input type="checkbox" data-model-id="${e(model.id)}" ${added || selected.has(model.id) ? "checked" : ""} ${added ? "disabled" : ""}><span><strong>${e(model.label)}</strong>${model.label !== model.id ? `<small>${e(model.id)}</small>` : ""}${added ? '<small>已在当前模型列表中</small>' : ""}</span></label>`;
       }).join("") || '<p class="hint">没有匹配的模型，可修改搜索条件或关闭绘图模型筛选。</p>';
-      updateCount();
+      updateCount(visible);
     }
     async function load() {
       $("[data-retry]", dialog).hidden = true;
@@ -124,7 +126,7 @@
     parent.addEventListener("close", close);
     dialog.addEventListener("close", () => {
       parent.removeEventListener("close", close);
-      dialog.remove();
+      U.motion.retire(dialog);
     }, { once: true });
     document.body.append(dialog);
     dialog.showModal();

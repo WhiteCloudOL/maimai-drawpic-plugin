@@ -88,6 +88,18 @@
         form.inert = true;
         form.setAttribute("aria-busy", "true");
         try {
+          if (record?.has_api_key && !keyControls.clearApiKey() && !config.api_key?.trim()
+              && typeof config.base_url === "string" && config.base_url !== record.config?.base_url) {
+            const origin = value => {
+              if (!value) return "default";
+              try { return new URL(value).origin; } catch { return null; }
+            };
+            if (origin(config.base_url) !== origin(record.config?.base_url)) {
+              const accepted = await U.confirmAction("更换服务地址", "向新地址发送已保存的 API Key 吗？",
+                "仅在信任新服务时保留密钥。也可以取消并填写新的 API Key。", "保留密钥并保存");
+              if (!accepted || !current()) return;
+            }
+          }
           const result = await call("action", "provider_save", {
             provider_json: JSON.stringify({
               id: record?.id || "",
@@ -128,8 +140,7 @@
       "选择绘图平台",
       `<div class="catalog-grid">${state.data.catalog
         .map((item) => {
-          const added = false;
-          return `<button class="catalog-option" data-kind="${e(item.kind)}" ${added ? "disabled" : ""}><span class="provider-icon">${e(item.name.slice(0, 1))}</span><span>${e(item.name)}<small>${added ? "已添加，可在平台卡片中编辑" : item.kind === "openai" ? "OpenAI、New API 等兼容服务" : "添加并配置模型"}</small></span></button>`;
+          return `<button class="catalog-option" data-kind="${e(item.kind)}"><span class="provider-icon">${e(item.name.slice(0, 1))}</span><span>${e(item.name)}<small>${item.kind === "openai" ? "OpenAI、New API 等兼容服务" : "添加并配置模型"}</small></span></button>`;
         })
         .join("")}</div>`,
     );
@@ -152,7 +163,7 @@
           } catch {
             /* 非 URL 的配置仍作为纯文本显示。 */
           }
-          return `<article class="panel provider-card" data-provider="${e(item.id)}"><div class="provider-top"><span class="provider-icon">${e(kind.name.slice(0, 1))}</span><div class="provider-name"><h3>${e(item.name)}</h3><small>${e(kind.name)}</small></div><button type="button" class="provider-switch" data-toggle role="switch" aria-checked="${item.config.enabled}" aria-label="启用平台：${e(item.name)}"><span class="provider-switch-track" aria-hidden="true"></span></button></div><div class="provider-endpoint">${e(host || "使用平台默认地址")}</div><div class="provider-models">${models
+          return `<article class="panel provider-card" data-provider="${e(item.id)}"><div class="provider-top"><span class="provider-icon">${e(kind.name.slice(0, 1))}</span><div class="provider-name"><h2>${e(item.name)}</h2><small>${e(kind.name)}</small></div><button type="button" class="provider-switch" data-toggle role="switch" aria-checked="${item.config.enabled}" aria-label="启用平台：${e(item.name)}"><span class="provider-switch-track" aria-hidden="true"></span></button></div><div class="provider-endpoint">${e(host || "使用平台默认地址")}</div><div class="provider-models">${models
             .slice(0, 4)
             .map((model) => `<span class="pill">${e(model)}</span>`)
             .join(
@@ -200,7 +211,7 @@
         buttonAction(event.currentTarget, async () => {
           const result = await call("action", "provider_delete", {
             provider_id: item.id,
-            revision: state.data.revision,
+            revision,
           });
           let refreshError = null;
           try {

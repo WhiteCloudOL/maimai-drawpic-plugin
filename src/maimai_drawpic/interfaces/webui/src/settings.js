@@ -30,6 +30,11 @@
       html += group("聊天回传", key => ["command_reply_mode", "sync_generated_images_to_history", "failure_reason_enabled"].includes(key));
       html += group("插件联动", key => key === "integration_api_enabled");
       html += group("高级设置", key => /unsupported_models$/.test(key) || key === "skip_image_url_ip_check", true);
+    } else if (name === "materials") {
+      html += group("聊天记录", key => ["allow_chat_material_search", "chat_material_search_limit"].includes(key));
+      html += group("网络搜索", key => ["allow_web_material_search", "web_search_provider", "deepseek_api_key"].includes(key));
+      html += group("图片识别", key => ["material_model", "allow_material_multi_reference"].includes(key));
+      html += group("等待时间和重试", key => key.startsWith("material_"), true);
     } else if (name === "review") {
       html += '<button type="button" class="button ghost compact prompt-setting-link" data-prompt-settings>编辑审核模板 ' + icon("arrow") + '</button>';
       html += group("提示词审核", key => key.startsWith("prompt_review_"));
@@ -53,13 +58,11 @@
 
   function referenceFields(fields, values) {
     const pick = keys => Object.fromEntries(Object.entries(fields).filter(([key]) => keys.includes(key)));
-    return `<section class="settings-card"><div class="settings-card-heading"><h3>绘图识别</h3></div>${U.forms.html(pick(["self_keywords", "self_reference_enabled", "self_names"]), values)}</section>
+    return `<section class="settings-card"><div class="settings-card-heading"><h3>绘图提醒</h3></div>${U.forms.html(pick(["self_keywords"]), values)}</section>
+      <section class="settings-card"><div class="settings-card-heading"><h3>机器人形象</h3></div>${U.forms.html(pick(["self_reference_enabled", "self_names"]), values)}</section>
       <button type="button" class="button ghost compact prompt-setting-link" data-prompt-settings>编辑自我参考提示词 ${icon("arrow")}</button>
       <section class="settings-card reference-library-card"><div data-self-gallery></div></section>
       <details class="settings-card settings-disclosure"><summary><span>固定参考组合</span><span class="disclosure-note">可选 ${icon("chevron")}</span></summary><div class="settings-card-body">${U.forms.html(pick(["self_reference_ids", "multi_reference_confirmed"]), values)}</div></details>`;
-  }
-  function materialFields(fields, values) {
-    return `<section class="settings-card">${U.forms.html(fields, values)}</section>`;
   }
   async function showSettings(view) {
     const keys = view === "library" ? ["style", "references", "materials"] : ["general", "review", "prompts", "access"];
@@ -71,8 +74,23 @@
     let clearSearchKey = () => false;
     const save = $("#save-settings");
     const navigation = (keys, caption) => `<span class="settings-nav-caption" aria-hidden="true">${caption}</span>${keys.map(name => `<button id="settings-tab-${name}" class="settings-tab" data-section="${name}" role="tab" aria-controls="settings-panel-${name}">${icon(sectionIcons[name])}<span>${e(sections[name])}</span>${icon("chevron")}</button>`).join("")}`;
-    const previewNote = view === "library" ? `<p class="hint feature-preview-note" role="note">${icon("info")}<span>预设参考功能处于测试阶段，如遇问题可通过 <a href="https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/new" target="_blank" rel="noopener noreferrer">GitHub Issue</a> 反馈。</span></p>` : "";
+    const previewNote = view === "library" ? `<p class="hint feature-preview-note" role="note">${icon("info")}<span>预设参考正在测试，欢迎通过 <a id="feedback-link" href="https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/new" target="_blank" rel="noopener noreferrer" aria-expanded="false" aria-controls="feedback-address">GitHub Issue</a> 反馈。<input id="feedback-address" aria-label="复制反馈地址" readonly hidden></span></p>` : "";
     $("#workspace-content").innerHTML = `${previewNote}<div class="settings-layout"><nav class="settings-tabs" role="tablist" aria-label="配置分类">${navigation(keys, view === "library" ? "创作资源" : "运行管理")}</nav><section class="settings-workspace"><div class="settings-page-heading"><h2 id="settings-heading"></h2><button type="button" id="reset-settings" class="button secondary compact">${icon("reset")}恢复本类默认</button></div><form id="settings-form"></form></section></div>`;
+    if (view === "library") {
+      const link = $("#feedback-link"), address = $("#feedback-address");
+      // 扩展页禁止弹出新窗口，保留链接右键菜单，并提供可直接复制的地址。
+      link.onclick = event => {
+        event.preventDefault();
+        address.hidden = !address.hidden;
+        link.setAttribute("aria-expanded", String(!address.hidden));
+        if (!address.hidden) {
+          address.value = link.href;
+          address.focus();
+          address.select();
+        }
+      };
+      address.onclick = () => address.select();
+    }
     const form = $("#settings-form");
     let requiresRefresh = false;
     function renderSection(name, values) {
@@ -97,7 +115,7 @@
         panel.innerHTML = referenceFields(fields, values);
       } else if (name === "materials") {
         values = values.references;
-        panel.innerHTML = materialFields(fields, values);
+        panel.innerHTML = fieldGroups(name, fields, values);
       } else {
         if (name === "prompts") values = {
           ...values.tool_prompts, self_reference_prompt: values.references.self_reference_prompt,
@@ -177,7 +195,9 @@
     };
     form.addEventListener("input", updateNotice);
     form.addEventListener("click", updateNotice);
+    const uploading = () => form.querySelector('[data-upload][aria-busy="true"]');
     $("#reset-settings").onclick = () => {
+      if (uploading()) return toast("图片正在上传，请稍候");
       renderSection(selected, structuredClone(state.data.defaults[sourceSection(selected)]));
       state.dirty = true;
       updateNotice();
@@ -222,6 +242,7 @@
     form.onsubmit = (event) => {
       event.preventDefault();
       if (form.inert || requiresRefresh || save.disabled) return;
+      if (uploading()) return toast("图片正在上传，请稍候");
       buttonAction(save, async () => {
         const all = readSettings();
         if (view === "library" && !(await U.referenceUI.confirmSettings(all, baseline))) {
@@ -249,7 +270,19 @@
           let refreshError = null;
           try {
             await U.bootstrap();
-            if (form.isConnected && state.view === view) await U.render();
+            if (form.isConnected && state.view === view) {
+              const expanded = new Set([...document.querySelectorAll("#settings-form .settings-disclosure[open]")]
+                .map(group => group.closest("[data-settings-panel]").id + group.querySelector("summary").textContent));
+              const scroll = document.scrollingElement?.scrollTop;
+              await U.render();
+              if (state.view === view) {
+                for (const group of document.querySelectorAll("#settings-form .settings-disclosure")) {
+                  const key = group.closest("[data-settings-panel]").id + group.querySelector("summary").textContent;
+                  if (expanded.has(key)) group.open = true;
+                }
+                if (scroll !== undefined) document.scrollingElement.scrollTop = scroll;
+              }
+            }
           } catch (error) {
             refreshError = error;
             requiresRefresh = true;

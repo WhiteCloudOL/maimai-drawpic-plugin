@@ -56,7 +56,7 @@
               level: request.level,
               limit: 120,
               cursor: resetCursor ? "" : cursor,
-            });
+            }, null, { current: () => current() && request.version === requestVersion });
             if (!current() || request.version !== requestVersion) continue;
             const output = $("#log-output");
             if (!result.unchanged) {
@@ -102,7 +102,15 @@
       clearTimeout(debounce);
       load(true).catch(U.error);
     };
-    await load();
-    schedule();
+    try {
+      await load();
+    } catch (error) {
+      if (current()) {
+        $("#log-output").textContent = "暂时无法读取日志，请稍后重试。";
+        U.error(error);
+      }
+    } finally {
+      if (current()) schedule();
+    }
   };
 })();

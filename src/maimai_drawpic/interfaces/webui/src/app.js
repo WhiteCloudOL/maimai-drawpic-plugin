@@ -77,17 +77,24 @@
     modalCleanup;
   async function call(kind, name, args = {}, file = null, options = {}) {
     const operation = queue.then(async () => {
+      // 宿主桥接串行处理请求。未发出的页面查询离开后即可丢弃，写操作必须保留。
+      if (kind === "query" && options.current && !options.current()) return null;
       state.busy++;
       try {
         if (!window.maibot)
           throw new Error("请在 MaiBot 的插件扩展页面打开工作台");
         await window.maibot.ready;
+        if (kind === "action" && name === "submit") {
+          const encoder = new TextEncoder();
+          if (encoder.encode(args.request_json).length > 60 * 1024 || encoder.encode(JSON.stringify(args)).length > 65536)
+            throw Object.assign(new Error("绘图内容过长，请缩短画面描述或反向提示词"), { workspaceRejected: true });
+        }
         const result =
           kind === "upload"
             ? await window.maibot.upload(name, file, args, options)
             : await window.maibot[kind](name, args);
         if (typeof result?.__workspace_error__ === "string")
-          throw new Error(result.__workspace_error__);
+          throw Object.assign(new Error(result.__workspace_error__), { workspaceRejected: true });
         return result;
       } finally {
         state.busy--;
@@ -96,25 +103,35 @@
     queue = operation.catch(() => {});
     return operation;
   }
-  function toast(message) {
+  function toast(message, duration = 2700) {
     const node = $("#toast");
+    dismissToast();
     node.textContent = message;
     node.hidden = false;
+    // 原生模态框位于顶层，普通固定定位消息会被遮罩盖住。
+    node.showPopover?.();
+    toastTimer = setTimeout(dismissToast, duration);
+  }
+  function dismissToast() {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
+    const node = $("#toast");
+    if (!node.hidden) {
+      node.hidePopover?.();
       node.hidden = true;
-    }, 4500);
+    }
   }
   function error(error) {
-    toast(error.message || String(error));
+    toast(error.message || String(error), 5600);
   }
   async function buttonAction(button, operation) {
+    if (button.disabled) return;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
       return await operation();
     } catch (err) {
-      error(err);
+      // 宿主确认框的取消结果无需作为执行错误显示。
+      if (!/^(Error: )?Action cancelled$/.test(err?.message || "")) error(err);
     } finally {
       button.removeAttribute("aria-busy");
       if (button.isConnected) button.disabled = false;
@@ -130,39 +147,30 @@
     return $("#modal-content");
   }
   async function confirmDiscard() {
+    if ($("#provider-form[aria-busy=true], #save-settings[aria-busy=true]")) {
+      toast("正在保存，请稍候");
+      return false;
+    }
+    if ($("#settings-form [data-upload][aria-busy=true]")) {
+      toast("图片正在上传，请稍候");
+      return false;
+    }
     if (!state.dirty) return true;
-    const dialog = document.createElement("dialog");
-    const titleId = `discard-title-${uid()}`;
-    dialog.setAttribute("aria-labelledby", titleId);
-    dialog.innerHTML = `<div class="modal-header"><h2 id="${titleId}">放弃未保存的修改？</h2></div><div style="padding:24px"><p class="muted">关闭或离开后，这次编辑的内容不会保存。</p><div class="modal-footer"><button class="button secondary" data-keep>继续编辑</button><button class="button" data-discard>放弃修改</button></div></div>`;
-    document.body.append(dialog);
-    return new Promise((resolve) => {
-      let discard = false;
-      dialog.querySelector("[data-keep]").onclick = () => dialog.close();
-      dialog.querySelector("[data-discard]").onclick = () => {
-        discard = true;
-        dialog.close();
-      };
-      dialog.addEventListener(
-        "close",
-        () => {
-          dialog.remove();
-          resolve(discard);
-        },
-        { once: true },
-      );
-      dialog.showModal();
-    });
+    return window.DrawpicUI.confirmAction(
+      "放弃未保存的修改？", "离开后，这次编辑的内容不会保存。", "", "放弃修改", true, "继续编辑",
+    );
   }
   async function closeModal(force = false) {
-    if (!force && $("#provider-form") && !(await confirmDiscard())) return;
+    const dialog = $("#modal");
+    if (!force && dialog.open && $("#provider-form") && !(await confirmDiscard())) return;
     // 立即使首次详情请求失效；不等待排队的 close 事件，以免清掉下一次打开的内容。
     state.modalVersion = (state.modalVersion || 0) + 1;
+    if (!dialog.open) return;
     if ($("#provider-form")) state.dirty = false;
-    $("#modal").close();
+    dialog.close();
     if (modalCleanup) modalCleanup();
     modalCleanup = null;
-    $("#modal-content").replaceChildren();
+    window.DrawpicUI.motion.retire(dialog, () => $("#modal-content").replaceChildren());
   }
   $("#modal").addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -171,14 +179,16 @@
   $("#modal-close").onclick = () => closeModal();
   async function bootstrap() {
     state.data = await call("query", "bootstrap");
+    window.DrawpicUI.referenceComponents?.clearPreviews();
     $("#connection").textContent = "已连接";
     const notice = state.data.config_update_pending
       ? "设置仍在生效中，请稍后刷新，无需重复保存。"
       : state.data.runtime_refresh_pending
-        ? "运行配置刷新尚未完成。页面刷新只重新查询状态，不会重复保存或自动修复运行配置。"
+        ? "设置已保存，请重新加载插件后生效。页面刷新只重新查询状态。"
         : "";
-    $("#load-error").textContent = notice;
-    $("#load-error").hidden = !notice;
+    const issues = [notice, ...(state.data.configuration_warnings || [])].filter(Boolean).join(" ");
+    $("#load-error").textContent = issues;
+    $("#load-error").hidden = !issues;
     return state.data;
   }
   function savedNotice(result, message, refreshError = null) {
@@ -197,13 +207,12 @@
       $("#load-error").textContent = notice;
       $("#load-error").hidden = false;
     }
-    toast(notice || message);
+    toast(notice || message, notice ? 5600 : 2400);
   }
-  async function render() {
-    state.renderVersion = (state.renderVersion || 0) + 1;
-    const version = state.renderVersion, content = $("#workspace-content");
-    $("#save-settings").hidden = !["settings", "library"].includes(state.view);
-    $("#settings-unsaved").hidden = !["settings", "library"].includes(state.view) || !state.dirty;
+  function updatePageHeader() {
+    const editable = Boolean(state.data) && ["settings", "library"].includes(state.view);
+    $("#save-settings").hidden = !editable;
+    $("#settings-unsaved").hidden = !editable || !state.dirty;
     $("#page-title").textContent = titles[state.view];
     document.querySelectorAll("[data-view]").forEach((node) => {
       node.classList.toggle("active", node.dataset.view === state.view);
@@ -213,10 +222,22 @@
       );
     });
     updateNavigationIndicator();
+  }
+  async function render() {
+    state.renderVersion = (state.renderVersion || 0) + 1;
+    const version = state.renderVersion, content = $("#workspace-content");
+    const changed = state.renderedView !== state.view;
+    content.inert = false;
+    updatePageHeader();
     window.DrawpicUI.motion.loading(content, true);
     try {
-      await views[state.view]();
-      if (version === state.renderVersion) window.DrawpicUI.motion.enter(content);
+      // 视图同步挂载框架，数据稍后填入，避免慢请求结束时整页再次淡入。
+      const ready = views[state.view]();
+      state.renderedView = state.view;
+      if (changed) window.DrawpicUI.motion.enter(content);
+      await ready;
+    } catch (err) {
+      if (version === state.renderVersion) throw err;
     } finally {
       if (version === state.renderVersion) window.DrawpicUI.motion.loading(content, false);
     }
@@ -253,27 +274,38 @@
       replaceViewHash(state.view);
       return;
     }
+    if (view === state.view) {
+      if (window.location.hash !== `#${view}`) replaceViewHash(view);
+      return;
+    }
     if (!(await confirmDiscard())) {
       if (window.location.hash !== `#${state.view}`)
         replaceViewHash(state.view);
       return;
     }
     state.dirty = false;
+    dismissToast();
     await closeModal(true);
     state.view = view;
     if (window.location.hash !== `#${view}`) window.location.hash = view;
-    await render();
+    if (!state.data) {
+      updatePageHeader();
+      return;
+    }
+    const ready = render();
     window.scrollTo({ top: 0, behavior: "instant" });
+    await ready;
   }
   window.addEventListener("hashchange", () => {
     const view = window.location.hash.slice(1) || "studio";
     if (view !== state.view) navigate(view).catch(error);
   });
   function empty(title, description, button = "") {
-    return `<div class="panel empty">${icon("sparkles")}<h3>${e(title)}</h3><p>${e(description)}</p>${button}</div>`;
+    return `<div class="panel empty">${icon("sparkles")}<h2>${e(title)}</h2><p>${e(description)}</p>${button}</div>`;
   }
   function statusLabel(status, deliveryUnconfirmed = false) {
     if (status === "completed" && deliveryUnconfirmed) return "已生成，送达未确认";
+    if (status === "cancelled" && deliveryUnconfirmed) return "已取消等待，送达未确认";
     return (
       {
         pending: "等待执行",
@@ -281,6 +313,8 @@
         completed: "已完成",
         failed: "执行失败",
         rejected: "审核未通过",
+        unconfirmed: "生成状态未确认",
+        cancelled: "已取消",
       }[status] || status
     );
   }
@@ -309,7 +343,7 @@
     }
   }
   function bindSubmit(form, { shortcutOnly = false } = {}) {
-    // 宿主 sandbox 没有 allow-forms：使用受校验的事件处理，不进行原生表单导航。
+    // 在隔离页内先校验再派发事件，避免表单导航重载工作台。
     form.querySelectorAll('[type="submit"]').forEach((button) => {
       button.onclick = (event) => {
         event.preventDefault();
@@ -343,6 +377,7 @@
     bootstrap,
     savedNotice,
     render,
+    updatePageHeader,
     navigate,
     replaceViewHash,
     empty,
@@ -364,9 +399,16 @@
   };
   $("#refresh").onclick = async () => {
     if (!(await confirmDiscard())) return;
+    const version = state.renderVersion, content = $("#workspace-content");
     const refresh = () =>
       buttonAction($("#refresh"), async () => {
-        await bootstrap();
+        content.inert = true;
+        try {
+          await bootstrap();
+        } finally {
+          if (version === state.renderVersion) content.inert = false;
+        }
+        if (version !== state.renderVersion) return;
         state.dirty = false;
         await closeModal(true);
         await render();

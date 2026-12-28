@@ -5,9 +5,10 @@
 
   const confirmReferenceAction = U.confirmAction;
 
-  function confirmMultiple() {
-    const model = state.data?.settings.general.default_model || state.data?.default_model;
-    return confirmReferenceAction("确认多图参考能力", notice, model ? `当前默认模型：${model}` : "", "已确认支持");
+  function confirmMultiple(selectedModel = "") {
+    const model = selectedModel || state.data?.settings.general.default_model || state.data?.default_model;
+    const label = selectedModel ? "本次绘图模型" : "当前默认模型";
+    return confirmReferenceAction("确认多图参考能力", notice, model ? `${label}：${model}` : "", "已确认支持");
   }
 
   function assets(kind) { return (state.data.reference_assets?.assets || []).filter(item => item.kind === kind); }
@@ -23,9 +24,23 @@
     U.selects.refresh(document);
   }
 
-  function gallery(root, kind) {
+  const normalize = value => value.normalize("NFKC").trim().toLocaleLowerCase();
+  function gallery(root, kind, select = null) {
     const C = U.referenceComponents;
-    let page = 0, query = "";
+    const heading = kind === "self" ? "自我参考图库" : "参考图片";
+    let page = 0;
+    root.innerHTML = `${select ? "" : `<div class="reference-gallery-header"><h3>${heading}</h3></div>`}
+      <input type="search" data-library-search aria-label="搜索${heading}" placeholder="搜索图片名称、标签或提示词" hidden>
+      <div class="reference-gallery"></div>
+      <div class="reference-paging" hidden><button type="button" class="button secondary compact" data-prev>上一页</button><span data-page aria-live="polite"></span><button type="button" class="button secondary compact" data-next>下一页</button></div>`;
+    const search = $('[data-library-search]', root), grid = $('.reference-gallery', root);
+    if (!select) $('.reference-gallery-header', root).append(C.toolbar({ kind, onAsset() {
+      const last = Math.floor((assets(kind).length - 1) / 12);
+      if (!search.value && last === page) return;
+      search.value = "";
+      page = last;
+      render();
+    } }));
     async function mutate(operation, item) {
       if (operation === "delete") {
         const name = state.data.reference_assets.assets.find(asset => asset.id === item.asset_id).name;
@@ -35,34 +50,39 @@
     }
     function render() {
       const snapshot = state.data.reference_assets;
-      const entries = assets(kind).filter(item => [item.name, ...item.tags].join(" ").toLocaleLowerCase().includes(query));
-      page = Math.min(page, Math.max(0, Math.ceil(entries.length / 12) - 1));
-      root.innerHTML = `<div class="reference-gallery-header"><h3>${kind === "self" ? "自我参考图库" : "参考图片"}</h3></div><div class="reference-gallery"></div>${entries.length > 12 ? '<div class="reference-paging"><button type="button" class="button secondary compact" data-prev>上一页</button><span data-page></span><button type="button" class="button secondary compact" data-next>下一页</button></div>' : ""}`;
-      $('.reference-gallery-header', root).append(C.toolbar({ kind }));
-      const grid = $('.reference-gallery', root);
+      const all = assets(kind), query = normalize(search.value);
+      const entries = query ? all.filter(item => normalize([item.name, ...item.tags, item.prompt].join(" ")).includes(query)) : all;
+      search.hidden = !search.value && all.length <= 12;
+      const pages = Math.ceil(entries.length / 12);
+      page = Math.max(0, Math.min(page, pages - 1));
+      grid.replaceChildren();
       for (const item of entries.slice(page * 12, page * 12 + 12)) {
-        const siblings = assets(kind), index = siblings.findIndex(entry => entry.id === item.id);
-        const position = index > 0 ? snapshot.assets.findIndex(entry => entry.id === siblings[index - 1].id) : -1;
+        if (select) {
+          grid.append(C.card(item, { onEdit: () => select(item), actionLabel: "选择" }));
+          continue;
+        }
+        const index = all.indexOf(item);
+        const position = index > 0 ? snapshot.assets.indexOf(all[index - 1]) : -1;
         grid.append(C.card(item, {
           onEdit: () => C.editor(item),
           onRemove: () => U.buttonAction($(`[data-asset="${item.id}"] [data-remove-image]`, root), () => mutate("delete", { asset_id: item.id })),
           isDefault: snapshot.default_reference_id === item.id,
           onDefault: kind === "self" && snapshot.default_reference_id !== item.id ? () => mutate("default", { asset_id: item.id }).catch(U.error) : null,
-          onUp: index > 0 ? () => mutate("move", { asset_id: item.id, position }).catch(U.error) : null,
+          onUp: index > 0 && !query ? () => mutate("move", { asset_id: item.id, position }).catch(U.error) : null,
         }));
       }
-      if (!entries.length) grid.innerHTML = '<p class="muted">尚未上传参考图片</p>';
-      if ($('[data-prev]', root)) {
-        $('[data-page]', root).textContent = `${page + 1} / ${Math.ceil(entries.length / 12)}`;
-        $('[data-prev]', root).disabled = page === 0;
-        $('[data-next]', root).disabled = (page + 1) * 12 >= entries.length;
-        $('[data-prev]', root).onclick = () => { page--; render(); };
-        $('[data-next]', root).onclick = () => { page++; render(); };
-      }
+      if (!entries.length) grid.innerHTML = `<p class="muted">${query ? "没有匹配的图片" : "尚未上传参考图片"}</p>`;
+      $('.reference-paging', root).hidden = pages < 2;
+      $('[data-page]', root).textContent = `${page + 1} / ${pages}`;
+      $('[data-prev]', root).disabled = page === 0;
+      $('[data-next]', root).disabled = page + 1 >= pages;
     }
-    C.observe(root, render);
+    search.oninput = event => { event.stopPropagation(); page = 0; render(); };
+    search.onchange = event => event.stopPropagation();
+    $('[data-prev]', root).onclick = () => { page--; render(); };
+    $('[data-next]', root).onclick = () => { page++; render(); };
+    if (!select) C.observe(root, render);
     render();
-    return { filter(value) { query = value.trim().toLocaleLowerCase(); page = 0; render(); } };
   }
 
   function confirmButton(root) {
@@ -106,16 +126,18 @@
       const dialog = document.createElement("dialog");
       dialog.className = "reference-confirm reference-image-picker";
       dialog.setAttribute("aria-label", "选择参考图片");
-      dialog.innerHTML = `<div class="modal-header"><h2>选择参考图片</h2><button type="button" class="icon-button" data-close aria-label="关闭弹窗">${icon("close")}</button></div><div class="reference-dialog-body"><div class="reference-gallery"></div></div>`;
-      const grid = $('.reference-gallery', dialog);
-      for (const item of assets("preset")) {
-        const select = () => { if (row.isConnected) appendBinding(item.id); dialog.close(); };
-        grid.append(C.card(item, { onEdit: select, actionLabel: "选择" }));
-      }
-      if (!assets("preset").length) grid.innerHTML = '<p class="hint">尚未上传参考图片</p>';
+      dialog.innerHTML = `<div class="modal-header"><h2>选择参考图片</h2><button type="button" class="icon-button" data-close aria-label="关闭弹窗">${icon("close")}</button></div><div class="reference-dialog-body"></div>`;
+      gallery($('.reference-dialog-body', dialog), "preset", item => {
+        if (bindings().some(binding => $('[data-input="asset_id"]', binding).value === item.id)) {
+          toast("此预设已选择这张图片");
+          return;
+        }
+        if (row.isConnected) appendBinding(item.id);
+        dialog.close();
+      });
       document.body.append(dialog);
       $('[data-close]', dialog).onclick = () => dialog.close();
-      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      dialog.addEventListener("close", () => U.motion.retire(dialog), { once: true });
       dialog.showModal();
     }
     const toolbar = C.toolbar({ kind: "preset", onChoose: chooseImage,
@@ -127,7 +149,10 @@
     management.className = "preset-asset-manager";
     management.innerHTML = `<summary>管理已上传图片 ${icon("chevron")}</summary><div data-preset-assets></div>`;
     field.append(management);
-    management.ontoggle = () => { if (management.open) gallery($('[data-preset-assets]', management), "preset"); };
+    management.ontoggle = () => {
+      const manager = $('[data-preset-assets]', management);
+      if (management.open && !manager.childElementCount) gallery(manager, "preset");
+    };
     function render() {
       for (const binding of bindings()) {
         binding.classList.add("reference-binding-row");
@@ -145,13 +170,11 @@
         if (!item) continue;
         const prompt = [...new Set([item.prompt, legacyPrompt].filter(Boolean))].join(", ");
         binding.append(C.card(item, { prompt,
-          onEdit: () => C.editor(item, { prompt, onSaved() {
-            if (!binding.isConnected) return;
-            const changed = $('[data-input="role"]', binding).value !== "base" || $('[data-input="subject_id"]', binding).value || $('[data-input="note"]', binding).value;
-            $('[data-input="role"]', binding).value = "base";
-            $('[data-input="subject_id"]', binding).value = "";
-            $('[data-input="note"]', binding).value = "";
-            if (changed) binding.dispatchEvent(new Event("input", { bubbles: true }));
+          onEdit: () => C.editor(item, { legacyPrompt, onNote(value) {
+            // 旧预设的用途、主体和补充提示只属于该预设，不能合并到所有预设共享的图片。
+            if (!binding.isConnected || value === legacyPrompt) return;
+            $('[data-input="note"]', binding).value = value;
+            binding.dispatchEvent(new Event("input", { bubbles: true }));
           } }),
           onRemove: () => $('[data-remove-object]', binding).click(),
         }));
@@ -171,7 +194,7 @@
     const origin = list.closest(".form-grid"), field = list.closest('[data-field="presets"]');
     const manager = document.createElement("div");
     manager.className = "preset-manager";
-    manager.innerHTML = `<div class="preset-modebar"><div class="reference-preset-tabs" role="group" aria-label="预设类型"><button type="button" class="button secondary" data-kind="text_to_image">文生图预设</button><button type="button" class="button secondary" data-kind="image_to_image">图生图预设</button></div><span class="hint" data-preset-count></span></div><section class="settings-card preset-defaults"><div class="preset-default-description"><h3 data-default-title></h3></div><div data-preset-defaults></div></section><div class="preset-body"><aside class="settings-card preset-library"><div class="preset-library-heading"><h3>我的预设</h3><button type="button" class="icon-button" data-new-preset aria-label="新建预设" title="新建预设">${icon("plus")}</button></div><label class="preset-search">${icon("search")}<input type="search" data-preset-search placeholder="搜索名称或 tag" aria-label="搜索预设"></label><div class="preset-list" data-preset-list></div></aside><div class="preset-editor" data-preset-editor><div class="settings-card preset-empty" data-preset-empty hidden>${icon("layers")}<h3>还没有预设</h3><p class="hint">保存常用的画面风格，下次创作直接使用。</p><button type="button" class="button secondary" data-empty-new>${icon("plus")}新建预设</button></div></div></div>`;
+    manager.innerHTML = `<div class="preset-modebar"><div class="reference-preset-tabs" role="group" aria-label="预设类型"><button type="button" class="button secondary" data-kind="text_to_image">文生图预设</button><button type="button" class="button secondary" data-kind="image_to_image">图生图预设</button></div><span class="hint" data-preset-count></span></div><section class="settings-card preset-defaults"><div data-preset-defaults></div></section><div class="preset-body"><div class="settings-card preset-library"><div class="preset-library-heading"><h3>我的预设</h3><button type="button" class="icon-button" data-new-preset aria-label="新建预设" title="新建预设">${icon("plus")}</button></div><label class="preset-search">${icon("search")}<input type="search" data-preset-search placeholder="搜索名称或标签" aria-label="搜索预设"></label><div class="preset-list" data-preset-list></div></div><div class="preset-editor" data-preset-editor><div class="settings-card preset-empty" data-preset-empty hidden>${icon("layers")}<h3>还没有预设</h3><p class="hint">保存常用的画面风格，下次创作直接使用。</p><button type="button" class="button secondary" data-empty-new>${icon("plus")}新建预设</button></div></div></div>`;
     root.prepend(manager);
     const editor = $('[data-preset-editor]', manager), defaults = $('[data-preset-defaults]', manager);
     for (const key of ["image_edit_presets_enabled", "default_style", "default_image_edit_preset"]) {
@@ -185,6 +208,7 @@
     const input = (row, key) => $(`[data-input="${key}"]`, row);
     const value = (row, key) => input(row, key)?.value || "";
     const typeOf = row => value(row, "preset_type");
+    const tagsOf = row => [...row.querySelectorAll('[data-field="tags"] [data-tag-value]')].map(tag => tag.value).filter(Boolean);
 
     function decorate(row) {
       if (row.dataset.referenceBound) return;
@@ -214,19 +238,25 @@
       update();
       if (reveal && window.matchMedia("(max-width: 760px)").matches) row.scrollIntoView({ block: "start", behavior: "instant" });
     }
-    function update() {
+    function update(searchChanged = false) {
       state.presetKind = active;
       const all = rows();
       all.forEach(decorate);
-      const query = search.value.trim().toLocaleLowerCase();
+      const query = normalize(search.value);
       const kindRows = all.filter(row => typeOf(row) === active);
-      const matching = kindRows.filter(row => [value(row, "name"), value(row, "description"), ...row.querySelectorAll('[data-field="tags"] [data-tag-value]')].map(item => typeof item === "string" ? item : item.value).join(" ").toLocaleLowerCase().includes(query));
+      const matching = query ? kindRows.filter(row => normalize([value(row, "name"), value(row, "description"), ...tagsOf(row)].join(" ")).includes(query)) : kindRows;
+      // 筛选后改名不能把正在编辑的卡片隐藏，下一次搜索再应用完整筛选。
+      if (query && !searchChanged && kindRows.includes(selected) && !matching.includes(selected))
+        matching.unshift(selected);
       if (!matching.includes(selected)) selected = matching.find(row => value(row, "name") === state.presetSelection?.[active]) || matching[0] || null;
       state.presetSelection = { ...state.presetSelection, [active]: selected ? value(selected, "name") : "" };
       manager.querySelectorAll('[data-kind]').forEach(button => button.setAttribute("aria-pressed", String(button.dataset.kind === active)));
-      U.motion.segmented($('.reference-preset-tabs', manager));
+      const tabs = $('.reference-preset-tabs', manager);
+      if (tabs.dataset.active !== active) {
+        tabs.dataset.active = active;
+        U.motion.segmented(tabs);
+      }
       $('[data-preset-count]', manager).textContent = `${kindRows.length} 个${active === "text_to_image" ? "文生图" : "图生图"}预设`;
-      $('[data-default-title]', manager).textContent = active === "text_to_image" ? "文生图的默认选择" : "图生图默认设置";
       for (const key of ["image_edit_presets_enabled", "default_image_edit_preset"]) $(`[data-field="${key}"]`, defaults).hidden = active !== "image_to_image";
       $('[data-field="default_style"]', defaults).hidden = active !== "text_to_image";
       const defaultName = $(`[data-input="${active === "text_to_image" ? "default_style" : "default_image_edit_preset"}"]`, defaults).value;
@@ -244,13 +274,13 @@
       displayed = selected;
       const focused = document.activeElement?.closest('[data-preset-index]');
       const focusedIndex = focused && navigation.contains(focused) ? focused.dataset.presetIndex : null;
-      navigation.innerHTML = matching.map(row => `<button type="button" class="preset-list-item ${row === selected ? "active" : ""}" aria-pressed="${row === selected}" data-preset-index="${all.indexOf(row)}"><span class="preset-item-icon">${icon(active === "text_to_image" ? "sparkles" : "images")}</span><span><strong>${e(value(row, "name") || "未命名预设")}</strong><small>${e(value(row, "description") || "")}</small></span>${value(row, "name") === defaultName ? '<span class="preset-badge">默认</span>' : !input(row, "enabled").checked ? '<span class="preset-badge">停用</span>' : ""}</button>`).join("") || '<p class="hint preset-no-match">没有匹配的预设</p>';
+      navigation.innerHTML = matching.map(row => `<button type="button" class="preset-list-item ${row === selected ? "active" : ""}" aria-pressed="${row === selected}" data-preset-index="${all.indexOf(row)}"><span class="preset-item-icon">${icon(active === "text_to_image" ? "sparkles" : "images")}</span><span><strong>${e(value(row, "name") || "未命名预设")}</strong><small>${e(tagsOf(row).join(" · ") || value(row, "description") || "")}</small></span>${value(row, "name") === defaultName ? '<span class="preset-badge">默认</span>' : !input(row, "enabled").checked ? '<span class="preset-badge">停用</span>' : ""}</button>`).join("") || '<p class="hint preset-no-match">没有匹配的预设</p>';
       navigation.querySelectorAll('[data-preset-index]').forEach(button => { button.onclick = () => choose(all[Number(button.dataset.presetIndex)], true); });
       if (focusedIndex !== null) $(`[data-preset-index="${focusedIndex}"]`, navigation)?.focus({ preventScroll: true });
       const empty = $('[data-preset-empty]', manager);
       empty.hidden = Boolean(selected);
       $("h3", empty).textContent = query ? "没有匹配的预设" : "还没有这类预设";
-      $("p", empty).textContent = query ? "试试其他名称或 tag，也可以清空搜索。" : "新建一个预设，保存常用的画面描述。";
+      $("p", empty).textContent = query ? "试试其他名称或标签，也可以清空搜索。" : "新建一个预设，保存常用的画面描述。";
     }
     function addPreset() {
       search.value = "";
@@ -271,9 +301,11 @@
     $('[data-new-preset]', manager).onclick = addPreset;
     $('[data-empty-new]', manager).onclick = addPreset;
     manager.querySelectorAll('[data-kind]').forEach(button => { button.onclick = () => { active = button.dataset.kind; search.value = ""; selected = null; update(); }; });
-    search.addEventListener("input", event => { event.stopPropagation(); update(); });
+    search.addEventListener("input", event => { event.stopPropagation(); update(true); });
     search.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); } });
     const changed = event => {
+      const key = event.target.closest("[data-field]")?.dataset.field;
+      if (!["name", "description", "tags", "preset_type", "enabled", "default_style", "default_image_edit_preset"].includes(key)) return;
       const row = event.target.closest('[data-array-object]');
       if (event.target.dataset.input === "preset_type" && row && row.parentElement === list) {
         active = event.target.value;
@@ -284,7 +316,7 @@
     };
     root.addEventListener("input", changed);
     root.addEventListener("change", changed);
-    const observer = new MutationObserver(update);
+    const observer = new MutationObserver(() => update());
     observer.observe(list, { childList: true });
     const reset = event => {
       if (event.detail.key !== "presets") { update(); return; }
@@ -313,11 +345,14 @@
     const refs = all.general.references, old = previous.general.references;
     const changed = JSON.stringify(refs.self_reference_ids) !== JSON.stringify(old.self_reference_ids);
     if (!refs.self_reference_enabled && changed) refs.multi_reference_confirmed = false;
-    const combination = refs.allow_chat_material_search || refs.allow_web_material_search || all.style.image_edit_presets_enabled && all.style.presets.some(preset => preset.reference_bindings.length);
+    const materials = refs.allow_chat_material_search || refs.allow_web_material_search;
+    const hasPresetImage = preset => all.style.image_edit_presets_enabled && preset.enabled && preset.reference_bindings.length > 0;
+    const combination = materials || all.style.presets.some(hasPresetImage);
     const selfNeeds = refs.self_reference_enabled && (refs.self_reference_ids.length > 1 || combination) && (changed || !refs.multi_reference_confirmed);
     const presets = all.style.presets.filter(preset => {
       const before = previous.style.presets.find(item => item.name === preset.name);
-      return preset.reference_bindings.length > 1 && (!preset.multi_reference_confirmed || JSON.stringify(preset.reference_bindings) !== JSON.stringify(before?.reference_bindings));
+      const multiple = preset.reference_bindings.length > 1 || (hasPresetImage(preset) && (refs.self_reference_enabled || materials));
+      return multiple && (!preset.multi_reference_confirmed || JSON.stringify(preset.reference_bindings) !== JSON.stringify(before?.reference_bindings));
     });
     const materialNeeds = refs.allow_material_multi_reference && !old.allow_material_multi_reference;
     if (!selfNeeds && !presets.length && !materialNeeds) return true;

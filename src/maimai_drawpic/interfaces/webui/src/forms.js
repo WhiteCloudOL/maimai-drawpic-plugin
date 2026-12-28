@@ -14,6 +14,9 @@
     return meta.input_type === "textarea" ||
       (/prompt|description|artist|extra_parameters/.test(key) && !/(node_id|input_name)$/.test(key));
   }
+  function emptyPreset(key) {
+    return key === "default_image_edit_preset" ? "沿用兼容的文生图默认预设" : "不使用默认预设";
+  }
   function scalar(key, meta, value, id, values = {}) {
     const type = meta.type;
     if (key === "asset_id")
@@ -22,7 +25,7 @@
       const presets = (values.presets || []).filter(
         (item) => item.enabled && item.name.trim() && item.preset_type === (key === "default_style" ? "text_to_image" : "image_to_image"),
       );
-      return `<select id="${id}" data-input="${e(key)}"><option value="">不使用默认预设</option>${value && !presets.some((item) => item.name === value) ? `<option value="${e(value)}" selected>${e(value)}（未启用或不存在）</option>` : ""}${presets.map((item) => `<option value="${e(item.name)}" ${item.name === value ? "selected" : ""}>${e(item.name)}</option>`).join("")}</select>`;
+      return `<select id="${id}" data-input="${e(key)}"><option value="">${emptyPreset(key)}</option>${value && !presets.some((item) => item.name === value) ? `<option value="${e(value)}" selected>${e(value)}（未启用或不存在）</option>` : ""}${presets.map((item) => `<option value="${e(item.name)}" ${item.name === value ? "selected" : ""}>${e(item.name)}</option>`).join("")}</select>`;
     }
 
     if (key === "default_model") {
@@ -197,7 +200,7 @@
       const names = [...list.children].filter(node => node.hasAttribute("data-array-object"))
         .filter(node => $('[data-input="enabled"]', node)?.checked && $('[data-input="preset_type"]', node)?.value === kind)
         .map(node => $('[data-input="name"]', node)?.value.trim()).filter(Boolean);
-      select.innerHTML = '<option value="">不使用默认预设</option>' +
+      select.innerHTML = `<option value="">${emptyPreset(key)}</option>` +
         (selected && !names.includes(selected) ? `<option value="${e(selected)}" selected>${e(selected)}（未启用或不存在）</option>` : "") +
         names.map(name => `<option value="${e(name)}" ${name === selected ? "selected" : ""}>${e(name)}</option>`).join("");
     }
@@ -262,18 +265,34 @@
     U.formControls.bind(root);
     U.formCollections.bind(root);
     const defaultSignatures = new WeakMap();
-    const refreshResets = () => {
-      for (const button of root.querySelectorAll("[data-reset-field]")) {
-        const field = button.closest("[data-field]");
-        if (!defaultSignatures.has(field)) {
-          const meta = fieldMeta(field, root, fields), key = field.dataset.field;
-          const template = document.createElement("template");
-          template.innerHTML = fieldsHTML({ [key]: meta }, { [key]: defaultValue(key, meta) }, options);
-          defaultSignatures.set(field, fieldSignature(template.content.querySelector("[data-field]")));
-        }
-        button.hidden = fieldSignature(field) === defaultSignatures.get(field);
+    function updateReset(button) {
+      const field = button.closest("[data-field]");
+      const meta = fieldMeta(field, root, fields), key = field.dataset.field;
+      if (meta.item_type === "object" && Array.isArray(meta.default) && !meta.default.length) {
+        button.hidden = !field.querySelector("[data-array-object]");
+        return;
       }
-    };
+      // 相同的列表行共享同一份字段定义，默认控件只需渲染一次。
+      if (!defaultSignatures.has(meta)) {
+        const template = document.createElement("template");
+        template.innerHTML = fieldsHTML({ [key]: meta }, { [key]: defaultValue(key, meta) }, options);
+        defaultSignatures.set(meta, fieldSignature(template.content.querySelector("[data-field]")));
+      }
+      button.hidden = fieldSignature(field) === defaultSignatures.get(meta);
+    }
+    function refreshResets(event) {
+      let field = event?.target.closest("[data-field]");
+      if (!field || !root.contains(field)) {
+        root.querySelectorAll("[data-reset-field]").forEach(updateReset);
+        return;
+      }
+      // 单项输入只影响当前字段和包含它的列表，不能逐键扫描其他预设。
+      while (field && root.contains(field)) {
+        const button = $(":scope > .field-controls > [data-reset-field]", field);
+        if (button) updateReset(button);
+        field = field.parentElement?.closest("[data-field]");
+      }
+    }
     const negativeToggle = $('[data-input="negative_prompt_enabled"]', root);
     const negativeDefault = $('[data-field="negative_prompt"]', root);
     if (negativeToggle && negativeDefault) {
@@ -283,9 +302,10 @@
       negativeToggle.addEventListener("change", refreshNegativeDefault);
       refreshNegativeDefault();
     }
-    root.addEventListener("input", () => {
-      refreshStyleChoices(root);
-      refreshResets();
+    root.addEventListener("input", event => {
+      if (event.target.closest('[data-field="name"],[data-field="enabled"],[data-field="preset_type"]'))
+        refreshStyleChoices(root);
+      refreshResets(event);
     });
     root.addEventListener("change", refreshResets);
     refreshResets();

@@ -41,7 +41,7 @@ function harness(file, extra = {}) {
   const U = { state: { view: file, dirty: false, busy: 0, modalVersion: 0 },
     views: {}, $: get, e: String, icon: () => '', bindSubmit() {}, bindDirty() {},
     selects: { refresh() {} },
-    motion: { enter() {}, loading() {}, segmented() {} },
+    motion: { enter() {}, loading() {}, segmented() {}, retire(dialog) { dialog.remove(); } },
     formControls: { secret: () => () => false },
     toast() {}, savedNotice() {}, error: e => errors.push(e),
     call(kind, name, args) {
@@ -61,6 +61,7 @@ function harness(file, extra = {}) {
     clearTimeout: id => timers.delete(id) });
   const run = name => vm.runInContext(read(name + '.js'), context, { filename: name + '.js' });
   if (file === 'references' || file === 'tasks') run('dialogs');
+  if (file === 'studio') run('studio-references');
   if (file === 'forms') for (const name of ['forms/options', 'forms/controls', 'forms/collections']) run(name);
   run(file);
   return { U, nodes, get, calls, errors, actions, timers, context, document, run,
@@ -393,6 +394,29 @@ test('references: declining multi-image confirmation leaves the proposed referen
   h.get('[data-cancel]').onclick();
   assert.equal(await result, false);
   assert.equal(JSON.stringify(all), before);
+});
+
+test('references: confirm both sides of a single preset image paired with self or a material', async () => {
+  for (const key of ['self_reference_enabled', 'allow_web_material_search', 'allow_chat_material_search']) {
+    const h = harness('references');
+    const dialog = node({ showModal() {}, remove() {}, close() { this.listeners.close(); } });
+    h.document.body = { append() {} };
+    h.document.createElement = () => dialog;
+    const previous = { general: { references: structuredClone(referenceDefaults) },
+      style: { image_edit_presets_enabled: true, presets: [true, false].map(enabled => ({
+        enabled, name: String(enabled), reference_bindings: [{asset_id:'a'}], multi_reference_confirmed: false,
+      })) } };
+    const next = structuredClone(previous);
+    next.general.references[key] = true;
+    const confirmed = h.U.referenceUI.confirmSettings(next, previous);
+    h.get('[data-confirm]').onclick();
+    assert.equal(await confirmed, true);
+    assert.equal(next.general.references.multi_reference_confirmed, key === 'self_reference_enabled');
+    assert.equal(next.style.presets[0].multi_reference_confirmed, true);
+    assert.equal(next.style.presets[1].multi_reference_confirmed, false);
+    h.document.createElement = () => { throw Error('already confirmed'); };
+    assert.equal(await h.U.referenceUI.confirmSettings(next, next), true);
+  }
 });
 
 test('materials: enabling multiple references requires model confirmation', async () => {
@@ -734,7 +758,7 @@ function fifoController(file = 'studio') {
   const app = read('app.js');
   const callSource = app.slice(app.indexOf('  let queue = Promise.resolve()'), app.indexOf('  function toast('));
   const call = new Function('window', 'state', callSource + ';return call;')(
-    { maibot: { ready: Promise.resolve(), query: bridge, action: bridge } }, state);
+    { maibot: { ready: Promise.resolve(), query: bridge, action: bridge, upload: bridge } }, state);
   let keys = 0;
   const h = harness(file, { state, call, statusLabel: String, uid: () => `request-key-${++keys}` });
   h.calls = calls;
@@ -803,6 +827,39 @@ test('studio: changing modes preserves the current preview and its polling timer
   assert.ok(h.timers.has(timer));
   assert.equal(h.calls.length, 1);
 });
+test('studio: stale preview never submits an earlier draft and confirmation names the selected model', async () => {
+  const h = fifoController();
+  const confirmed = deferred();
+  const models = [];
+  h.U.referenceUI = { confirmMultiple(model) { models.push(model); return confirmed.promise; } };
+  h.get('#reference-self').value = 'required';
+  h.get('#draw-prompt').value = '冬装肖像';
+  h.get('#draw-model').value = 'other';
+  const preview = h.U.bindReferencePreview('edit_image');
+  const request = {prompt: '冬装肖像', style:'', task_type:'edit_image', source_ids:['first'], model:'other'};
+  h.U.state.sources = [{source_id:'first'}];
+  const values = {self_reference:'required', self_reference_tags:[], material_sources:[]};
+  const first = preview.confirm(request, values);
+  await flush();
+  assert.equal(h.calls[0].name, 'reference_preview');
+  h.get('#draw-prompt').value = '另一个人物';
+  h.calls[0].resolve({self_images:['冬装'], preset_images:0, self_confirmed:false});
+  assert.equal(await first, false);
+  assert.deepEqual(models, []);
+  h.get('#draw-prompt').value = '冬装肖像';
+  const second = preview.confirm(request, values);
+  await flush();
+  assert.deepEqual(models, ['other']);
+  h.U.state.sources = [];
+  confirmed.resolve(true);
+  assert.equal(await second, false);
+  assert.equal(values.multi_reference_confirmed, undefined);
+  h.U.state.sources = [{source_id:'first'}];
+  assert.equal(await preview.confirm(request, values), true);
+  assert.equal(values.multi_reference_confirmed, true);
+  assert.equal(h.calls.length, 1);
+});
+
 test('studio: disabled reference controls do not recover stale draft selections', async () => {
   const h = fifoController();
   await h.U.views.studio();
@@ -995,8 +1052,10 @@ test('bootstrap: pending transaction/runtime notices survive read refresh until 
   let response;
   const app = read('app.js');
   const source = app.slice(app.indexOf('  async function bootstrap()'), app.indexOf('  function savedNotice('));
-  const bootstrap = new Function('state', '$', 'call', source + ';return bootstrap;')(
-    state, get, async () => { if (response instanceof Error) throw response; return response; });
+  let previewRefreshes = 0;
+  const window = {DrawpicUI: {referenceComponents: {clearPreviews() { previewRefreshes++; }}}};
+  const bootstrap = new Function('window', 'state', '$', 'call', source + ';return bootstrap;')(
+    window, state, get, async () => { if (response instanceof Error) throw response; return response; });
   response = { config_update_pending: true, runtime_refresh_pending: true };
   await bootstrap();
   assert.equal(get('#load-error').hidden, false);
@@ -1009,6 +1068,7 @@ test('bootstrap: pending transaction/runtime notices survive read refresh until 
   assert.match(get('#load-error').textContent, /页面刷新只重新查询状态/);
   response = Error('read failed');
   await assert.rejects(bootstrap(), /read failed/);
+  assert.equal(previewRefreshes, 3);
   assert.equal(get('#load-error').hidden, false);
   response = { config_update_pending: false, runtime_refresh_pending: false };
   await bootstrap();
@@ -1019,7 +1079,7 @@ test('bootstrap: pending transaction/runtime notices survive read refresh until 
 
 test('page render uses the shared motion component without an undeclared UI alias', async () => {
   const app = read('app.js');
-  const source = app.slice(app.indexOf('  async function render()'), app.indexOf('  function updateNavigationIndicator()'));
+  const source = app.slice(app.indexOf('  function updatePageHeader()'), app.indexOf('  function updateNavigationIndicator()'));
   const nodes = new Map(), events = [];
   const get = key => { if (!nodes.has(key)) nodes.set(key, {}); return nodes.get(key); };
   const state = { view: 'tasks', dirty: false };
@@ -1031,4 +1091,67 @@ test('page render uses the shared motion component without an undeclared UI alia
   await render();
   assert.equal(get('#page-title').textContent, '绘图任务');
   assert.deepEqual(events, [true, 'rendered', 'enter', false]);
+  await render();
+  assert.deepEqual(events.slice(4), [true, 'rendered', false]);
+});
+
+test('studio: definitive rejection clears recovery, malformed or missing receipts keep the original key', async () => {
+  const h = fifoController();
+  await h.U.views.studio();
+  h.get('#draw-model').value = 'model';
+  h.get('#draw-prompt').value = 'test';
+  const submit = async () => { h.get('#draw-form').onsubmit(event); await flush(); return h.calls.at(-1); };
+  const first = await submit();
+  first.resolve({ __workspace_error__: '参数不符合模型要求' });
+  await flush();
+  assert.equal(h.errors[0].message, '参数不符合模型要求');
+  assert.equal(h.get('#studio-submissions').innerHTML, '');
+  assert.equal(h.U.state.requestId, null);
+  const next = await submit();
+  assert.notEqual(next.args.request_json, first.args.request_json);
+  next.resolve({});
+  await flush();
+  assert.match(h.get('#studio-submissions').innerHTML, /恢复原提交/);
+  assert.equal(h.U.state.lastTask, null);
+  const recovered = await submit();
+  assert.equal(recovered.args.request_json, next.args.request_json);
+  recovered.resolve({ __workspace_error__: '会话权限已变更' }); await flush();
+  assert.match(h.get('#studio-submissions').innerHTML, /恢复原提交/);
+});
+
+test('studio: a pending multi-file batch cannot overlap another upload or submit an incomplete request', async () => {
+  const h = fifoController();
+  h.context.getComputedStyle = () => ({ transform: 'none' });
+  await h.U.views.studio();
+  h.get('#mode-edit').onclick(); await flush();
+  h.get('#draw-model').value = 'model';
+  h.get('#reference-self').value = 'off';
+  h.get('#draw-prompt').value = '树木';
+  h.get('#draw-form').oninput();
+  const input = { files: ['a', 'b'], value: 'a' };
+  const uploading = h.get('#source-file').onchange({ target: input });
+  await flush();
+  assert.equal(input.value, '');
+  assert.equal(h.get('#start-drawing').disabled, true);
+  h.calls[0].resolve({ source_id: 'first' }); await flush();
+  await h.U.views.studio();
+  assert.equal(h.get('#source-button').disabled, true);
+  h.get('#draw-form').onsubmit(event);
+  await h.get('#source-file').onchange({ target: input });
+  await flush();
+  assert.deepEqual(h.calls.map(c => c.name), ['source', 'source']);
+  h.calls[1].resolve({ source_id: 'second' }); await uploading;
+  assert.equal(h.get('#start-drawing').disabled, false);
+  h.get('#draw-form').onsubmit(event); await flush();
+  assert.deepEqual(JSON.parse(h.calls[2].args.request_json).source_ids, ['first', 'second']);
+});
+
+test('studio: missing task reported by workspace stops polling while transient failures remain retryable', async () => {
+  const h = fifoController();
+  h.U.empty = (title, text) => title + text;
+  h.U.state.lastTask = 'missing';
+  const opening = h.U.views.studio(); await flush();
+  h.calls[0].resolve({ __workspace_error__: '记录已删除' }); await opening;
+  assert.equal(h.timers.size, 0);
+  assert.match(h.get('#studio-result').innerHTML, /记录已删除/);
 });

@@ -153,41 +153,29 @@
     return null;
   }
   function models(root) {
-    const result = [];
+    const names = new Set();
     for (const key of ["models", "custom_models"]) {
       const multi = $(`[data-multiple="${key}"]`, root);
-      if (multi)
-        result.push(
-          ...[...multi.querySelectorAll("input:checked")].map((input) => ({
-            id: input.value,
-            label: input.value,
-          })),
-        );
+      if (multi) for (const input of multi.querySelectorAll("input:checked")) names.add(input.value);
       const array = $(`[data-array="${key}"]`, root);
       if (!array) continue;
       for (const row of array.querySelectorAll(":scope > [data-array-row]")) {
-        const model = row.hasAttribute("data-model-row")
-          ? $("[data-model-id]", row).value.trim()
-          : $("[data-value]", row).value.trim();
-        if (model)
-          result.push({
-            id: model,
-            label: model,
-          });
+        const model = $(row.hasAttribute("data-model-row") ? "[data-model-id]" : "[data-value]", row).value.trim();
+        if (model) names.add(model);
       }
     }
-    return result.filter(
-      (item, index) =>
-        result.findIndex((other) => other.id === item.id) === index,
-    );
+    return Array.from(names, id => ({ id, label: id }));
   }
-  function refresh(root) {
+  function refresh(root, target = null) {
     for (const input of root.querySelectorAll("[data-config-invalid]")) {
       input.setCustomValidity("");
       delete input.dataset.configInvalid;
     }
+    if (target && target !== root && !target.closest('[data-field="models"],[data-field="custom_models"]')) return;
+    const overrides = root.querySelectorAll("[data-model-key]");
+    if (!overrides.length) return;
     const choices = models(root);
-    for (const select of root.querySelectorAll("[data-model-key]")) {
+    for (const select of overrides) {
       const value = select.value;
       const present = choices.some((item) => item.id === value);
       select.innerHTML =
@@ -214,7 +202,7 @@
       );
   }
   function bind(root) {
-    root.addEventListener("input", () => refresh(root));
+    root.addEventListener("input", event => refresh(root, event.target));
     root.addEventListener("change", (event) => {
       const input = event.target.closest("[data-param-type]");
       if (input)
@@ -224,7 +212,7 @@
         ).innerHTML =
           '<span class="control-caption">参数值</span>' +
           parameterValue(input.value);
-      refresh(root);
+      refresh(root, event.target);
     });
     refresh(root);
   }

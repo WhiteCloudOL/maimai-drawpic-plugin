@@ -17,8 +17,8 @@
   --on-accent: #fff;
   --accent-dark: #a84e63;
   --accent-soft: #faedf1;
-  --success: #41816b;
-  --danger: #ba4d53;
+  --success: #37765f;
+  --danger: #ae3f48;
   --radius: 18px;
   --shadow: 0 6px 28px #34232507;
   color-scheme: light;
@@ -32,6 +32,10 @@
   gap: 8px;
 }
 .reference-gallery-header { justify-content: space-between; margin-top: 24px; }
+.reference-paging { justify-content: center; }
+.reference-paging span { font-size: 12px; color: var(--muted); }
+[data-library-search] { margin-top: 8px; }
+.reference-gallery > .muted { grid-column: 1 / -1; }
 .reference-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(180px, 1fr)); gap: 14px; margin: 16px 0; }
 .reference-card { border: 1px solid var(--line); border-radius: 12px; padding: 12px; display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .reference-thumbnail { background: var(--soft); border-radius: 8px; min-height: 100px; display: grid; place-items: center; }
@@ -70,6 +74,7 @@
 * {
   box-sizing: border-box;
 }
+html { scrollbar-gutter: stable; }
 body {
   margin: 0;
   background: var(--bg);
@@ -393,6 +398,9 @@ footer {
   margin-top: 7px;
 }
 .pill {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   display: inline-flex;
   align-items: center;
   gap: 5px;
@@ -409,6 +417,7 @@ footer {
   background: color-mix(in srgb, var(--success) 7%, var(--surface));
   border-color: color-mix(in srgb, var(--success) 20%, var(--line));
 }
+.pill.unconfirmed,
 .pill.running,
 .pill.pending {
   color: var(--accent);
@@ -588,6 +597,7 @@ footer {
   white-space: nowrap;
 }
 .select-trigger > svg {
+  transition: transform 160ms ease;
   flex: 0 0 16px;
   width: 16px;
   height: 16px;
@@ -779,6 +789,7 @@ textarea {
   background: var(--surface);
   cursor: pointer;
   vertical-align: middle;
+  transition: background-color 160ms ease, border-color 160ms ease;
   touch-action: manipulation;
 }
 .toggle::before {
@@ -1053,6 +1064,18 @@ textarea {
   flex-wrap: wrap;
   margin-top: 15px;
 }
+.task-skeleton .panel { padding: 0 0 24px; overflow: hidden; }
+.task-skeleton .panel::before {
+  content: ""; display: block; aspect-ratio: 1.45; margin-bottom: 16px;
+  background: linear-gradient(115deg, var(--soft) 30%, var(--surface) 48%, var(--soft) 66%);
+  background-size: 220% 100%;
+  animation: loading-sheen 1.55s ease-in-out 180ms infinite;
+}
+.task-skeleton span { display: block; border-radius: 6px; height: 10px; width: 46%; margin: 12px auto; background: var(--soft); }
+.task-skeleton span:last-child { width: 28%; }
+@keyframes loading-sheen { from { background-position: 100% 0; } to { background-position: -100% 0; } }
+@media (max-width: 1100px) { .task-skeleton .panel:nth-child(3) { display: none; } }
+@media (max-width: 640px) { .task-skeleton .panel:nth-child(2) { display: none; } }
 .stat-row {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
@@ -1146,7 +1169,8 @@ textarea {
   min-width: 0;
   flex: 1;
 }
-.provider-name h3 {
+.provider-name h2 {
+  font-size: 16px;
   overflow-wrap: anywhere;
 }
 .provider-name small {
@@ -1277,6 +1301,7 @@ textarea {
   border-color: var(--accent);
 }
 .task-art {
+  display: block;
   width: 100%;
   aspect-ratio: 1.45;
   object-fit: cover;
@@ -1296,10 +1321,13 @@ textarea {
   height: 30px;
 }
 .task-body {
+  display: block;
   padding: 16px 18px;
 }
-.task-body h3 {
+.task-model {
+  display: block;
   font-size: 13px;
+  font-weight: 650;
   margin: 10px 0 5px;
   overflow-wrap: anywhere;
 }
@@ -1311,6 +1339,7 @@ textarea {
   font-size: 10px;
 }
 .task-message {
+  display: block;
   font-size: 11px;
   color: var(--muted);
   overflow: hidden;
@@ -1333,7 +1362,8 @@ textarea {
   color: var(--accent);
   margin-bottom: 16px;
 }
-.empty h3 {
+.empty h2 {
+  font-size: 16px;
   color: var(--text);
   margin-bottom: 8px;
 }
@@ -1403,6 +1433,9 @@ dialog {
   color: var(--text);
   width: min(850px, calc(100vw - 32px));
   max-height: 90vh;
+  max-height: 90dvh;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
   box-shadow: 0 24px 90px #00000030;
 }
 dialog::backdrop {
@@ -1556,10 +1589,18 @@ dialog::backdrop {
 }
 #toast {
   position: fixed;
+  pointer-events: none;
+  inset: auto;
+  width: max-content;
+  margin: 0;
+  border: 0;
   bottom: 22px;
   left: 50%;
   transform: translateX(-50%);
   max-width: min(600px, 90vw);
+  max-height: min(35dvh, 240px);
+  overflow: auto;
+  overflow-wrap: anywhere;
   background: var(--text);
   color: var(--surface);
   border-radius: 12px;
@@ -1568,6 +1609,7 @@ dialog::backdrop {
   z-index: 10;
   font-size: 12px;
 }
+body:has(dialog[open]) #toast { bottom: auto; top: max(10px, env(safe-area-inset-top, 0px)); }
 .unsaved {
   font-size: 12px;
   color: var(--accent);
@@ -1857,6 +1899,11 @@ dialog::backdrop {
   max-height: 45%;
   overflow-y: auto;
 }
+.model-picker-summary:focus-visible,
+.model-picker-list:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
 .model-picker-summary .hint {
   margin: 0;
 }
@@ -2052,6 +2099,7 @@ dialog::backdrop {
 .studio-controls { padding: 22px 24px; min-width: 0; }
 .studio-label { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
 .studio-label label { font-weight: 600; }
+.studio-label h2 { font-size: 16px; }
 .studio-label .button { min-height: 26px; padding: 0 2px; font-size: 12px; }
 .label-optional { color: var(--muted); font-size: 11px; font-weight: 400; }
 .prompt-field textarea.prompt-input { min-height: clamp(116px, 17vh, 200px); padding: 14px; font-size: 14px; line-height: 1.75; border-radius: 12px; background: var(--bg); }
@@ -2136,6 +2184,10 @@ dialog::backdrop {
 .settings-page-heading > .button { flex-shrink: 0; margin-top: 4px; }
 .settings-card { border: 1px solid var(--line); border-radius: 15px; background: var(--surface); padding: 22px; margin-bottom: 18px; min-width: 0; box-shadow: var(--shadow); }
 .settings-card-heading { margin-bottom: 20px; }
+.task-references { flex-wrap: wrap; margin: 0 0 12px; }
+.task-references .pill { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+#studio-gallery-selection:not([hidden]), #studio-preset-description:not([hidden]) { color: var(--accent); overflow-wrap: anywhere; }
+#settings-panel-materials .form-grid > [data-field="material_model"] { grid-column: 1 / -1; }
 .settings-card-heading h3 { margin-bottom: 5px; font-size: 15px; }
 .settings-card .field:last-child { margin-bottom: 0; }
 .settings-card .form-grid > .field-toggle:last-child { border-bottom: 0; padding-bottom: 0; }
@@ -2156,7 +2208,7 @@ dialog::backdrop {
   .shell:has(.settings-layout) .page-actions > .button:hover .action-tag { visibility: visible; opacity: 1; }
 }
 .shell:has(.settings-layout) .page-actions .unsaved { position: absolute; right: 0; bottom: calc(100% + 12px); max-width: 180px; padding: 5px 9px; border-radius: 999px; background: var(--accent-soft); text-align: center; white-space: nowrap; }
-body:has(.settings-layout) #toast { bottom: 100px; }
+body:has(.settings-layout):not(:has(dialog[open])) #toast { bottom: 100px; }
 #settings-heading, #settings-form input, #settings-form textarea, #settings-form select { scroll-margin-top: 24px; }
 
 /* Preset library: select in the list, edit one item without losing drafts. */
@@ -2165,10 +2217,21 @@ body:has(.settings-layout) #toast { bottom: 100px; }
 .reference-preset-tabs { display: inline-flex; margin: 0; padding: 4px; gap: 4px; border: 1px solid var(--line); border-radius: 11px; background: var(--soft); }
 .reference-preset-tabs > .button { border: 0; min-height: 36px; padding: 7px 16px; background: transparent; color: var(--muted); font-size: 12px; border-radius: 7px; }
 .reference-preset-tabs > [aria-pressed="true"] { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px #34232510; }
-.preset-defaults { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); align-items: start; gap: 24px; padding: 20px 22px; }
-.preset-default-description h3 { font-size: 14px; margin-bottom: 6px; }
-.preset-defaults [data-preset-defaults] > .field { margin-bottom: 12px; }
+.preset-defaults { padding: 18px 22px; }
+.preset-defaults [data-preset-defaults] { display: grid; gap: 14px; min-width: 0; }
+.preset-defaults [data-preset-defaults] > .field { margin: 0; }
 .preset-defaults [data-field="image_edit_presets_enabled"] { padding-top: 0; }
+@media (min-width: 760px) {
+  .preset-defaults [data-field="default_style"],
+  .preset-defaults [data-field="default_image_edit_preset"] {
+    display: grid;
+    grid-template-columns: minmax(10em, 28%) minmax(0, 1fr);
+    align-items: center;
+    gap: 6px 16px;
+  }
+  .preset-defaults .field-heading { margin: 0; }
+  .preset-defaults .field > .hint { grid-column: 2; margin: 0; }
+}
 .preset-body { display: grid; grid-template-columns: 202px minmax(0, 1fr); gap: 18px; align-items: start; }
 .preset-library { padding: 14px 10px; position: sticky; top: 24px; }
 .preset-library-heading { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 6px 12px; }
@@ -2243,8 +2306,6 @@ body:has(.settings-layout) #toast { bottom: 100px; }
   .preset-library { position: static; padding: 14px; margin-bottom: 0; }
   .preset-list { max-height: 184px; }
   .preset-list-item { min-height: 50px; }
-  .preset-defaults { grid-template-columns: minmax(0, 1fr); gap: 16px; }
-  .preset-default-description .hint { max-width: none; }
   .preset-detail-card { scroll-margin-top: 16px; }
 }
 @media (max-width: 640px) {
@@ -2295,7 +2356,7 @@ body:has(.settings-layout) #toast { bottom: 100px; }
   .shell:has(.settings-layout) #save-settings .action-tag { position: static; transform: none; opacity: 1; visibility: visible; background: none; color: inherit; border: 0; box-shadow: none; padding: 0; font: inherit; }
   .shell:has(.settings-layout) #refresh .action-tag { display: none; }
   .shell:has(.settings-layout) .page-actions .unsaved { position: static; margin-right: auto; font-size: 11px; white-space: normal; padding: 0; background: none; }
-  body:has(.settings-layout) #toast { bottom: calc(78px + env(safe-area-inset-bottom, 0px)); }
+  body:has(.settings-layout):not(:has(dialog[open])) #toast { bottom: calc(78px + env(safe-area-inset-bottom, 0px)); }
 }
 
 
@@ -2315,6 +2376,8 @@ body:has(.settings-layout) #toast { bottom: 100px; }
 .recognition-hints > summary { display: flex; align-items: center; justify-content: space-between; cursor: pointer; list-style: none; font-size: 12px; color: var(--muted); margin-bottom: 14px; }
 .recognition-hints > summary svg { width: 15px; height: 15px; }
 .tag-input { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 46px; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--bg); }
+.feature-preview-note a { white-space: nowrap; }
+.feature-preview-note input { width: 100%; margin-top: 6px; }
 .feature-preview-note { display: flex; align-items: flex-start; gap: 7px; margin-bottom: 18px; padding: 9px 11px; border-left: 3px solid var(--accent); border-radius: 5px; background: var(--accent-soft); color: var(--accent); }
 .feature-preview-note > svg { flex: 0 0 15px; width: 15px; height: 15px; margin-top: 2px; }
 .feature-preview-note a { color: inherit; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; }
@@ -2366,11 +2429,38 @@ body:has(.settings-layout) #toast { bottom: 100px; }
 .settings-tabs.motion-segmented > .settings-tab.active { background: transparent; }
 #workspace-content { position: relative; }
 #workspace-content[data-page-loading]::before { content: ""; position: absolute; top: -10px; left: 0; z-index: 3; width: 30%; height: 2px; border-radius: 2px; background: linear-gradient(90deg, transparent, var(--accent), transparent); opacity: 0; pointer-events: none; animation: page-loading 1.1s ease-in-out 120ms infinite; }
-dialog[open] { animation: dialog-enter 180ms cubic-bezier(.2,.8,.2,1); }
-dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
+@media (prefers-reduced-motion: no-preference) {
+  .reference-thumbnail img:not([hidden]), .detail-image, .preview-image { animation: thumbnail-enter 185ms ease-out; }
+  #toast:not([hidden]) { animation: toast-enter 170ms cubic-bezier(.2,.8,.2,1); }
+  .button[aria-busy="true"] { cursor: progress; }
+  #save-settings[aria-busy="true"] [data-icon] { animation: saving-pulse 900ms ease-in-out infinite; }
+  .icon-button, .select-trigger, .settings-tab > svg:last-child, .provider-switch-track {
+    transition: color 160ms ease, border-color 160ms ease, background-color 160ms ease, opacity 150ms ease;
+  }
+  input[type="checkbox"]:not(.toggle):not(.provider-switch-input):checked { animation: check-on 160ms ease-out; }
+  .search-select-panel, dialog {
+    opacity: 0;
+    transform: translateY(4px) scale(.99);
+    transition: opacity 115ms ease-out, transform 145ms cubic-bezier(.2,.8,.2,1),
+      display 150ms allow-discrete, overlay 150ms allow-discrete;
+  }
+  dialog::backdrop {
+    opacity: 0;
+    transition: opacity 120ms ease, display 130ms allow-discrete, overlay 130ms allow-discrete;
+  }
+  dialog[open], .search-select-panel:popover-open { opacity: 1; transform: none; }
+  dialog[open]::backdrop { opacity: 1; }
+  dialog:not([open]), .search-select-panel:not(:popover-open) { pointer-events: none; }
+  @starting-style {
+    dialog[open], .search-select-panel:popover-open { opacity: 0; transform: translateY(5px) scale(.988); }
+    dialog[open]::backdrop { opacity: 0; }
+  }
+}
+@keyframes check-on { from { scale: .88; } 65% { scale: 1.08; } to { scale: 1; } }
+@keyframes saving-pulse { 50% { opacity: .4; } }
+@keyframes thumbnail-enter { from { opacity: .4; } }
+@keyframes toast-enter { from { opacity: 0; translate: 0 6px; } to { opacity: 1; translate: 0; } }
 @keyframes page-loading { 0% { opacity: 0; transform: translateX(0); } 20% { opacity: 1; } 80% { opacity: 1; } 100% { opacity: 0; transform: translateX(220%); } }
-@keyframes dialog-enter { from { opacity: .4; transform: translateY(6px) scale(.985); } to { opacity: 1; transform: translateY(0) scale(1); } }
-@keyframes backdrop-enter { from { opacity: 0; } to { opacity: 1; } }
 @media (max-width: 640px) {
   .reference-gallery, .preset-reference-field [data-array="reference_bindings"] { grid-template-columns: repeat(auto-fill, minmax(125px, 1fr)); }
   .reference-image-editor .reference-editor-preview { height: 120px; }
@@ -2465,7 +2555,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       </div>
       <div id="modal-content"></div>
     </dialog>
-    <div id="toast" role="status" aria-live="polite" hidden></div>
+    <div id="toast" popover="manual" role="status" aria-live="polite" hidden></div>
     <script>
 (() => {
   "use strict";
@@ -2546,17 +2636,24 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     modalCleanup;
   async function call(kind, name, args = {}, file = null, options = {}) {
     const operation = queue.then(async () => {
+      // 宿主桥接串行处理请求。未发出的页面查询离开后即可丢弃，写操作必须保留。
+      if (kind === "query" && options.current && !options.current()) return null;
       state.busy++;
       try {
         if (!window.maibot)
           throw new Error("请在 MaiBot 的插件扩展页面打开工作台");
         await window.maibot.ready;
+        if (kind === "action" && name === "submit") {
+          const encoder = new TextEncoder();
+          if (encoder.encode(args.request_json).length > 60 * 1024 || encoder.encode(JSON.stringify(args)).length > 65536)
+            throw Object.assign(new Error("绘图内容过长，请缩短画面描述或反向提示词"), { workspaceRejected: true });
+        }
         const result =
           kind === "upload"
             ? await window.maibot.upload(name, file, args, options)
             : await window.maibot[kind](name, args);
         if (typeof result?.__workspace_error__ === "string")
-          throw new Error(result.__workspace_error__);
+          throw Object.assign(new Error(result.__workspace_error__), { workspaceRejected: true });
         return result;
       } finally {
         state.busy--;
@@ -2565,25 +2662,35 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     queue = operation.catch(() => {});
     return operation;
   }
-  function toast(message) {
+  function toast(message, duration = 2700) {
     const node = $("#toast");
+    dismissToast();
     node.textContent = message;
     node.hidden = false;
+    // 原生模态框位于顶层，普通固定定位消息会被遮罩盖住。
+    node.showPopover?.();
+    toastTimer = setTimeout(dismissToast, duration);
+  }
+  function dismissToast() {
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => {
+    const node = $("#toast");
+    if (!node.hidden) {
+      node.hidePopover?.();
       node.hidden = true;
-    }, 4500);
+    }
   }
   function error(error) {
-    toast(error.message || String(error));
+    toast(error.message || String(error), 5600);
   }
   async function buttonAction(button, operation) {
+    if (button.disabled) return;
     button.disabled = true;
     button.setAttribute("aria-busy", "true");
     try {
       return await operation();
     } catch (err) {
-      error(err);
+      // 宿主确认框的取消结果无需作为执行错误显示。
+      if (!/^(Error: )?Action cancelled$/.test(err?.message || "")) error(err);
     } finally {
       button.removeAttribute("aria-busy");
       if (button.isConnected) button.disabled = false;
@@ -2599,39 +2706,30 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     return $("#modal-content");
   }
   async function confirmDiscard() {
+    if ($("#provider-form[aria-busy=true], #save-settings[aria-busy=true]")) {
+      toast("正在保存，请稍候");
+      return false;
+    }
+    if ($("#settings-form [data-upload][aria-busy=true]")) {
+      toast("图片正在上传，请稍候");
+      return false;
+    }
     if (!state.dirty) return true;
-    const dialog = document.createElement("dialog");
-    const titleId = `discard-title-${uid()}`;
-    dialog.setAttribute("aria-labelledby", titleId);
-    dialog.innerHTML = `<div class="modal-header"><h2 id="${titleId}">放弃未保存的修改？</h2></div><div style="padding:24px"><p class="muted">关闭或离开后，这次编辑的内容不会保存。</p><div class="modal-footer"><button class="button secondary" data-keep>继续编辑</button><button class="button" data-discard>放弃修改</button></div></div>`;
-    document.body.append(dialog);
-    return new Promise((resolve) => {
-      let discard = false;
-      dialog.querySelector("[data-keep]").onclick = () => dialog.close();
-      dialog.querySelector("[data-discard]").onclick = () => {
-        discard = true;
-        dialog.close();
-      };
-      dialog.addEventListener(
-        "close",
-        () => {
-          dialog.remove();
-          resolve(discard);
-        },
-        { once: true },
-      );
-      dialog.showModal();
-    });
+    return window.DrawpicUI.confirmAction(
+      "放弃未保存的修改？", "离开后，这次编辑的内容不会保存。", "", "放弃修改", true, "继续编辑",
+    );
   }
   async function closeModal(force = false) {
-    if (!force && $("#provider-form") && !(await confirmDiscard())) return;
+    const dialog = $("#modal");
+    if (!force && dialog.open && $("#provider-form") && !(await confirmDiscard())) return;
     // 立即使首次详情请求失效；不等待排队的 close 事件，以免清掉下一次打开的内容。
     state.modalVersion = (state.modalVersion || 0) + 1;
+    if (!dialog.open) return;
     if ($("#provider-form")) state.dirty = false;
-    $("#modal").close();
+    dialog.close();
     if (modalCleanup) modalCleanup();
     modalCleanup = null;
-    $("#modal-content").replaceChildren();
+    window.DrawpicUI.motion.retire(dialog, () => $("#modal-content").replaceChildren());
   }
   $("#modal").addEventListener("cancel", (event) => {
     event.preventDefault();
@@ -2640,14 +2738,16 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   $("#modal-close").onclick = () => closeModal();
   async function bootstrap() {
     state.data = await call("query", "bootstrap");
+    window.DrawpicUI.referenceComponents?.clearPreviews();
     $("#connection").textContent = "已连接";
     const notice = state.data.config_update_pending
       ? "设置仍在生效中，请稍后刷新，无需重复保存。"
       : state.data.runtime_refresh_pending
-        ? "运行配置刷新尚未完成。页面刷新只重新查询状态，不会重复保存或自动修复运行配置。"
+        ? "设置已保存，请重新加载插件后生效。页面刷新只重新查询状态。"
         : "";
-    $("#load-error").textContent = notice;
-    $("#load-error").hidden = !notice;
+    const issues = [notice, ...(state.data.configuration_warnings || [])].filter(Boolean).join(" ");
+    $("#load-error").textContent = issues;
+    $("#load-error").hidden = !issues;
     return state.data;
   }
   function savedNotice(result, message, refreshError = null) {
@@ -2666,13 +2766,12 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       $("#load-error").textContent = notice;
       $("#load-error").hidden = false;
     }
-    toast(notice || message);
+    toast(notice || message, notice ? 5600 : 2400);
   }
-  async function render() {
-    state.renderVersion = (state.renderVersion || 0) + 1;
-    const version = state.renderVersion, content = $("#workspace-content");
-    $("#save-settings").hidden = !["settings", "library"].includes(state.view);
-    $("#settings-unsaved").hidden = !["settings", "library"].includes(state.view) || !state.dirty;
+  function updatePageHeader() {
+    const editable = Boolean(state.data) && ["settings", "library"].includes(state.view);
+    $("#save-settings").hidden = !editable;
+    $("#settings-unsaved").hidden = !editable || !state.dirty;
     $("#page-title").textContent = titles[state.view];
     document.querySelectorAll("[data-view]").forEach((node) => {
       node.classList.toggle("active", node.dataset.view === state.view);
@@ -2682,10 +2781,22 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       );
     });
     updateNavigationIndicator();
+  }
+  async function render() {
+    state.renderVersion = (state.renderVersion || 0) + 1;
+    const version = state.renderVersion, content = $("#workspace-content");
+    const changed = state.renderedView !== state.view;
+    content.inert = false;
+    updatePageHeader();
     window.DrawpicUI.motion.loading(content, true);
     try {
-      await views[state.view]();
-      if (version === state.renderVersion) window.DrawpicUI.motion.enter(content);
+      // 视图同步挂载框架，数据稍后填入，避免慢请求结束时整页再次淡入。
+      const ready = views[state.view]();
+      state.renderedView = state.view;
+      if (changed) window.DrawpicUI.motion.enter(content);
+      await ready;
+    } catch (err) {
+      if (version === state.renderVersion) throw err;
     } finally {
       if (version === state.renderVersion) window.DrawpicUI.motion.loading(content, false);
     }
@@ -2722,27 +2833,38 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       replaceViewHash(state.view);
       return;
     }
+    if (view === state.view) {
+      if (window.location.hash !== `#${view}`) replaceViewHash(view);
+      return;
+    }
     if (!(await confirmDiscard())) {
       if (window.location.hash !== `#${state.view}`)
         replaceViewHash(state.view);
       return;
     }
     state.dirty = false;
+    dismissToast();
     await closeModal(true);
     state.view = view;
     if (window.location.hash !== `#${view}`) window.location.hash = view;
-    await render();
+    if (!state.data) {
+      updatePageHeader();
+      return;
+    }
+    const ready = render();
     window.scrollTo({ top: 0, behavior: "instant" });
+    await ready;
   }
   window.addEventListener("hashchange", () => {
     const view = window.location.hash.slice(1) || "studio";
     if (view !== state.view) navigate(view).catch(error);
   });
   function empty(title, description, button = "") {
-    return `<div class="panel empty">${icon("sparkles")}<h3>${e(title)}</h3><p>${e(description)}</p>${button}</div>`;
+    return `<div class="panel empty">${icon("sparkles")}<h2>${e(title)}</h2><p>${e(description)}</p>${button}</div>`;
   }
   function statusLabel(status, deliveryUnconfirmed = false) {
     if (status === "completed" && deliveryUnconfirmed) return "已生成，送达未确认";
+    if (status === "cancelled" && deliveryUnconfirmed) return "已取消等待，送达未确认";
     return (
       {
         pending: "等待执行",
@@ -2750,6 +2872,8 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         completed: "已完成",
         failed: "执行失败",
         rejected: "审核未通过",
+        unconfirmed: "生成状态未确认",
+        cancelled: "已取消",
       }[status] || status
     );
   }
@@ -2778,7 +2902,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     }
   }
   function bindSubmit(form, { shortcutOnly = false } = {}) {
-    // 宿主 sandbox 没有 allow-forms：使用受校验的事件处理，不进行原生表单导航。
+    // 在隔离页内先校验再派发事件，避免表单导航重载工作台。
     form.querySelectorAll('[type="submit"]').forEach((button) => {
       button.onclick = (event) => {
         event.preventDefault();
@@ -2812,6 +2936,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     bootstrap,
     savedNotice,
     render,
+    updatePageHeader,
     navigate,
     replaceViewHash,
     empty,
@@ -2833,9 +2958,16 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   };
   $("#refresh").onclick = async () => {
     if (!(await confirmDiscard())) return;
+    const version = state.renderVersion, content = $("#workspace-content");
     const refresh = () =>
       buttonAction($("#refresh"), async () => {
-        await bootstrap();
+        content.inert = true;
+        try {
+          await bootstrap();
+        } finally {
+          if (version === state.renderVersion) content.inert = false;
+        }
+        if (version !== state.renderVersion) return;
         state.dirty = false;
         await closeModal(true);
         await render();
@@ -2864,9 +2996,16 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     effects.get(element)?.cancel();
     if (reduced()) return;
     effects.set(element, element.animate([
-      { opacity: .55, transform: `translateY(${distance}px)` },
+      { opacity: .82, transform: `translateY(${distance}px)` },
       { opacity: 1, transform: "translateY(0)" },
-    ], { duration: 220, easing }));
+    ], { duration: 200, easing }));
+  }
+  // 原生 close 立即释放焦点。只延后移除退场中的节点，重新打开后不再清理。
+  function retire(dialog, cleanup = () => dialog.remove()) {
+    const done = () => { if (!dialog.open) cleanup(); };
+    const exit = dialog.getAnimations().find(animation => animation.transitionProperty === "opacity");
+    if (exit) exit.finished.then(done, done);
+    else done();
   }
   function loading(element, pending) {
     element.toggleAttribute("data-page-loading", pending);
@@ -2900,25 +3039,24 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       { transform: fromTransform }, { transform: controller.indicator.style.transform },
     ], { duration: 320, easing });
   }
-  U.motion = { enter, loading, segmented, reveal };
+  U.motion = { enter, loading, segmented, reveal, retire };
 })();
 
 (() => {
   "use strict";
   const U = window.DrawpicUI, { $, e } = U;
-  function confirmAction(title, message, detail, confirmText, danger = false) {
+  function confirmAction(title, message, detail, confirmText, danger = false, cancelText = "取消") {
     const dialog = document.createElement("dialog");
     dialog.className = "reference-confirm";
     dialog.setAttribute("aria-label", title);
-    dialog.innerHTML = `<div class="modal-header"><h2>${e(title)}</h2></div><div class="reference-dialog-body"><p>${e(message)}</p>${detail ? `<p class="hint">${e(detail)}</p>` : ""}<div class="modal-footer"><button type="button" class="button secondary" data-cancel>取消</button><button type="button" class="button ${danger ? "danger" : ""}" data-confirm>${e(confirmText)}</button></div></div>`;
+    dialog.innerHTML = `<div class="modal-header"><h2>${e(title)}</h2></div><div class="reference-dialog-body"><p>${e(message)}</p>${detail ? `<p class="hint">${e(detail)}</p>` : ""}<div class="modal-footer"><button type="button" class="button secondary" data-cancel>${e(cancelText)}</button><button type="button" class="button ${danger ? "danger" : ""}" data-confirm>${e(confirmText)}</button></div></div>`;
     document.body.append(dialog);
     return new Promise(resolve => {
       let accepted = false;
       $("[data-cancel]", dialog).onclick = () => dialog.close();
       $("[data-confirm]", dialog).onclick = () => { accepted = true; dialog.close(); };
-      dialog.addEventListener("close", () => { dialog.remove(); resolve(accepted); }, { once: true });
+      dialog.addEventListener("close", () => { U.motion.retire(dialog); resolve(accepted); }, { once: true });
       dialog.showModal();
-      U.motion.enter(dialog, 8);
     });
   }
   U.confirmAction = confirmAction;
@@ -3200,6 +3338,8 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     low: "低",
     medium: "中",
     high: "高",
+    xhigh: "超高",
+    max: "最高",
     standard: "标准",
     hd: "高清",
     fast: "速度优先",
@@ -3239,7 +3379,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       style_type: ["", "漫画", "元气", "中世纪", "水彩"],
     },
     openai: {
-      quality: ["", "auto", "low", "medium", "high", "standard", "hd"],
+      quality: ["", "auto", "low", "medium", "high", "xhigh", "max", "standard", "hd"],
       response_format: ["", "b64_json", "url"],
       output_format: ["", "png", "jpeg", "webp"],
       background: ["", "auto", "transparent", "opaque"],
@@ -3258,6 +3398,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         "9:16",
         "16:9",
         "21:9",
+        "1:4",
+        "4:1",
+        "1:8",
+        "8:1",
       ],
       image_size: ["", "512", "1K", "2K", "4K"],
     },
@@ -3265,7 +3409,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     volcengine: {
       output_format: ["", "png", "jpeg"],
       optimize_prompt_mode: ["", "standard", "fast"],
-      background: ["", "opaque", "transparent"],
+      background: ["", "auto", "opaque", "transparent"],
     },
     novelai: {
       sampler: ["k_euler_ancestral", "k_euler", "k_dpmpp_2m", "ddim"],
@@ -3285,7 +3429,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     zhipu: ["1280x1280", "1024x1024", "768x1344", "1344x768"],
     aliyun: ["2048*2048", "1328*1328", "1024*1024", "1024*1536", "1536*1024"],
     volcengine: ["1K", "1.5K", "2K", "4K", "1024x1024", "2048x2048"],
-    siliconflow: ["1024x1024", "768x1024", "1024x768", "512x512"],
+    siliconflow: ["1024x1024", "2048x2048", "768x1024", "1024x768", "512x512"],
     novelai: ["832x1216", "1216x832", "1024x1024", "768x1024", "1024x768"],
   };
   function label(value) {
@@ -3682,41 +3826,29 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     return null;
   }
   function models(root) {
-    const result = [];
+    const names = new Set();
     for (const key of ["models", "custom_models"]) {
       const multi = $(`[data-multiple="${key}"]`, root);
-      if (multi)
-        result.push(
-          ...[...multi.querySelectorAll("input:checked")].map((input) => ({
-            id: input.value,
-            label: input.value,
-          })),
-        );
+      if (multi) for (const input of multi.querySelectorAll("input:checked")) names.add(input.value);
       const array = $(`[data-array="${key}"]`, root);
       if (!array) continue;
       for (const row of array.querySelectorAll(":scope > [data-array-row]")) {
-        const model = row.hasAttribute("data-model-row")
-          ? $("[data-model-id]", row).value.trim()
-          : $("[data-value]", row).value.trim();
-        if (model)
-          result.push({
-            id: model,
-            label: model,
-          });
+        const model = $(row.hasAttribute("data-model-row") ? "[data-model-id]" : "[data-value]", row).value.trim();
+        if (model) names.add(model);
       }
     }
-    return result.filter(
-      (item, index) =>
-        result.findIndex((other) => other.id === item.id) === index,
-    );
+    return Array.from(names, id => ({ id, label: id }));
   }
-  function refresh(root) {
+  function refresh(root, target = null) {
     for (const input of root.querySelectorAll("[data-config-invalid]")) {
       input.setCustomValidity("");
       delete input.dataset.configInvalid;
     }
+    if (target && target !== root && !target.closest('[data-field="models"],[data-field="custom_models"]')) return;
+    const overrides = root.querySelectorAll("[data-model-key]");
+    if (!overrides.length) return;
     const choices = models(root);
-    for (const select of root.querySelectorAll("[data-model-key]")) {
+    for (const select of overrides) {
       const value = select.value;
       const present = choices.some((item) => item.id === value);
       select.innerHTML =
@@ -3743,7 +3875,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       );
   }
   function bind(root) {
-    root.addEventListener("input", () => refresh(root));
+    root.addEventListener("input", event => refresh(root, event.target));
     root.addEventListener("change", (event) => {
       const input = event.target.closest("[data-param-type]");
       if (input)
@@ -3753,7 +3885,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         ).innerHTML =
           '<span class="control-caption">参数值</span>' +
           parameterValue(input.value);
-      refresh(root);
+      refresh(root, event.target);
     });
     refresh(root);
   }
@@ -3776,6 +3908,9 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     return meta.input_type === "textarea" ||
       (/prompt|description|artist|extra_parameters/.test(key) && !/(node_id|input_name)$/.test(key));
   }
+  function emptyPreset(key) {
+    return key === "default_image_edit_preset" ? "沿用兼容的文生图默认预设" : "不使用默认预设";
+  }
   function scalar(key, meta, value, id, values = {}) {
     const type = meta.type;
     if (key === "asset_id")
@@ -3784,7 +3919,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       const presets = (values.presets || []).filter(
         (item) => item.enabled && item.name.trim() && item.preset_type === (key === "default_style" ? "text_to_image" : "image_to_image"),
       );
-      return `<select id="${id}" data-input="${e(key)}"><option value="">不使用默认预设</option>${value && !presets.some((item) => item.name === value) ? `<option value="${e(value)}" selected>${e(value)}（未启用或不存在）</option>` : ""}${presets.map((item) => `<option value="${e(item.name)}" ${item.name === value ? "selected" : ""}>${e(item.name)}</option>`).join("")}</select>`;
+      return `<select id="${id}" data-input="${e(key)}"><option value="">${emptyPreset(key)}</option>${value && !presets.some((item) => item.name === value) ? `<option value="${e(value)}" selected>${e(value)}（未启用或不存在）</option>` : ""}${presets.map((item) => `<option value="${e(item.name)}" ${item.name === value ? "selected" : ""}>${e(item.name)}</option>`).join("")}</select>`;
     }
 
     if (key === "default_model") {
@@ -3959,7 +4094,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       const names = [...list.children].filter(node => node.hasAttribute("data-array-object"))
         .filter(node => $('[data-input="enabled"]', node)?.checked && $('[data-input="preset_type"]', node)?.value === kind)
         .map(node => $('[data-input="name"]', node)?.value.trim()).filter(Boolean);
-      select.innerHTML = '<option value="">不使用默认预设</option>' +
+      select.innerHTML = `<option value="">${emptyPreset(key)}</option>` +
         (selected && !names.includes(selected) ? `<option value="${e(selected)}" selected>${e(selected)}（未启用或不存在）</option>` : "") +
         names.map(name => `<option value="${e(name)}" ${name === selected ? "selected" : ""}>${e(name)}</option>`).join("");
     }
@@ -4024,18 +4159,34 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     U.formControls.bind(root);
     U.formCollections.bind(root);
     const defaultSignatures = new WeakMap();
-    const refreshResets = () => {
-      for (const button of root.querySelectorAll("[data-reset-field]")) {
-        const field = button.closest("[data-field]");
-        if (!defaultSignatures.has(field)) {
-          const meta = fieldMeta(field, root, fields), key = field.dataset.field;
-          const template = document.createElement("template");
-          template.innerHTML = fieldsHTML({ [key]: meta }, { [key]: defaultValue(key, meta) }, options);
-          defaultSignatures.set(field, fieldSignature(template.content.querySelector("[data-field]")));
-        }
-        button.hidden = fieldSignature(field) === defaultSignatures.get(field);
+    function updateReset(button) {
+      const field = button.closest("[data-field]");
+      const meta = fieldMeta(field, root, fields), key = field.dataset.field;
+      if (meta.item_type === "object" && Array.isArray(meta.default) && !meta.default.length) {
+        button.hidden = !field.querySelector("[data-array-object]");
+        return;
       }
-    };
+      // 相同的列表行共享同一份字段定义，默认控件只需渲染一次。
+      if (!defaultSignatures.has(meta)) {
+        const template = document.createElement("template");
+        template.innerHTML = fieldsHTML({ [key]: meta }, { [key]: defaultValue(key, meta) }, options);
+        defaultSignatures.set(meta, fieldSignature(template.content.querySelector("[data-field]")));
+      }
+      button.hidden = fieldSignature(field) === defaultSignatures.get(meta);
+    }
+    function refreshResets(event) {
+      let field = event?.target.closest("[data-field]");
+      if (!field || !root.contains(field)) {
+        root.querySelectorAll("[data-reset-field]").forEach(updateReset);
+        return;
+      }
+      // 单项输入只影响当前字段和包含它的列表，不能逐键扫描其他预设。
+      while (field && root.contains(field)) {
+        const button = $(":scope > .field-controls > [data-reset-field]", field);
+        if (button) updateReset(button);
+        field = field.parentElement?.closest("[data-field]");
+      }
+    }
     const negativeToggle = $('[data-input="negative_prompt_enabled"]', root);
     const negativeDefault = $('[data-field="negative_prompt"]', root);
     if (negativeToggle && negativeDefault) {
@@ -4045,9 +4196,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       negativeToggle.addEventListener("change", refreshNegativeDefault);
       refreshNegativeDefault();
     }
-    root.addEventListener("input", () => {
-      refreshStyleChoices(root);
-      refreshResets();
+    root.addEventListener("input", event => {
+      if (event.target.closest('[data-field="name"],[data-field="enabled"],[data-field="preset_type"]'))
+        refreshStyleChoices(root);
+      refreshResets(event);
     });
     root.addEventListener("change", refreshResets);
     refreshResets();
@@ -4145,6 +4297,53 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   "use strict";
   const U = window.DrawpicUI, { state, $, e, icon, call } = U;
   const views = new Map();
+  const previews = new Map();
+  function getPreview(item, current) {
+    const key = item.id + ":" + item.version;
+    const existing = previews.get(key);
+    if (existing) {
+      existing.consumers?.add(current);
+      return existing.request;
+    }
+    // 同一图片可同时出现在多个预设、图库和编辑框中，仅在所有视图都关闭后跳过排队中的读取。
+    const entry = { consumers: new Set([current]) };
+    const needed = () => [...entry.consumers].some(active => active());
+    entry.request = call("query", "reference_image", { asset_id: item.id }, null, { current: needed }).then(result => {
+      if (result && result.asset_version && result.asset_version !== item.version)
+        throw new Error("图片已更新，请刷新图库");
+      return result;
+    }).finally(() => { entry.consumers = null; });
+    previews.set(key, entry);
+    if (previews.size > 12) previews.delete(previews.keys().next().value);
+    const forget = () => { if (previews.get(key) === entry) previews.delete(key); };
+    entry.request.then(result => { if (!result?.preview) forget(); }, forget);
+    return entry.request;
+  }
+  function loadVisiblePreview(root, item) {
+    // 只加载即将进入视口的图片。隐藏的分类和未选中的预设不占用桥接队列。
+    const observer = new IntersectionObserver(async entries => {
+      if (!entries.some(entry => entry.isIntersecting)) return;
+      observer.disconnect();
+      const current = () => root.isConnected;
+      try {
+        const result = await getPreview(item, current);
+        if (!current()) return;
+        if (!result) {
+          loadVisiblePreview(root, item);
+          return;
+        }
+        const img = $("img", root);
+        img.src = result.preview;
+        await img.decode();
+        if (!current()) return;
+        img.hidden = false;
+        $("[data-loading]", root).hidden = true;
+      } catch (error) {
+        if (current()) $("[data-loading]", root).textContent = error.message;
+      }
+    }, { rootMargin: "160px" });
+    observer.observe(root);
+  }
   function observe(root, render) {
     for (const element of views.keys()) if (!element.isConnected) views.delete(element);
     views.set(root, render);
@@ -4171,6 +4370,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     root.innerHTML = `<button type="button" class="button secondary compact" data-upload>${icon("upload")}上传图片</button>${onChoose ? `<button type="button" class="button ghost compact" data-choose>${icon("images")}选择已有图片</button>` : ""}<input type="file" accept="image/png,image/jpeg,image/webp" multiple hidden>`;
     const input = $('input', root), button = $('[data-upload]', root);
     button.onclick = () => input.click();
+    input.oninput = event => event.stopPropagation();
     if (onChoose) $('[data-choose]', root).onclick = onChoose;
     input.onchange = () => U.buttonAction(button, async () => {
       const files = Array.from(input.files);
@@ -4196,35 +4396,32 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     if (onRemove) $('[data-remove-image]', root).onclick = onRemove;
     if (onDefault) $('[data-default]', root).onclick = onDefault;
     if (onUp) $('[data-up]', root).onclick = onUp;
-    call("query", "reference_image", { asset_id: item.id }).then(result => {
-      if (!root.isConnected) return;
-      $('img', root).src = result.preview;
-      $('img', root).hidden = false;
-      $('[data-loading]', root).hidden = true;
-    }).catch(error => { if (root.isConnected) $('[data-loading]', root).textContent = error.message; });
+    loadVisiblePreview(root, item);
     return root;
   }
-  function editor(item, { prompt = item.prompt || "", onSaved = () => {} } = {}) {
+  function editor(item, { legacyPrompt = "", onNote } = {}) {
     const dialog = document.createElement("dialog");
     dialog.className = "reference-confirm reference-image-editor";
     dialog.setAttribute("aria-label", "编辑参考图片");
     const fields = {
-      prompt: { type: "string", default: "", label: "参考提示词（可选）", input_type: "textarea", rows: 3, hint: "填写希望保留的特征，也可以留空。" },
+      prompt: { type: "string", default: "", label: "参考提示词（可选）", input_type: "textarea", rows: 3, hint: item.kind === "preset" ? "修改后会同步到所有使用这张图的预设。" : "填写希望保留的特征，也可以留空。" },
+      ...(legacyPrompt ? { note: { type: "string", default: "", label: "本预设补充提示词", input_type: "textarea", rows: 2, hint: "仅用于当前预设，保存全部设置后生效。" } } : {}),
       name: { type: "string", default: "", label: "图片名称" },
-      ...(item.kind === "self" ? { tags: { type: "array", item_type: "string", default: [], label: "图片 tag" } } : {}),
+      ...(item.kind === "self" ? { tags: { type: "array", item_type: "string", default: [], label: "图片标签" } } : {}),
     };
-    const values = { prompt, name: item.name, ...(item.kind === "self" ? { tags: item.tags } : {}) };
-    const metadata = Object.fromEntries(Object.entries(fields).filter(([key]) => key !== "prompt"));
-    dialog.innerHTML = `<form><div class="modal-header"><h2>编辑参考图片</h2><button type="button" class="icon-button" data-close aria-label="关闭弹窗">${icon("close")}</button></div><div class="reference-dialog-body"><div class="reference-editor-preview"></div><button type="button" class="button secondary compact" data-replace>${icon("upload")}替换图片</button><input type="file" accept="image/png,image/jpeg,image/webp" hidden data-file>${U.forms.html({ prompt: fields.prompt }, values)}<details class="reference-image-info"><summary>图片信息 ${icon("chevron")}</summary>${U.forms.html(metadata, values)}</details><div class="modal-footer"><button type="button" class="button secondary" data-cancel>取消</button><button type="submit" class="button">保存图片</button></div></div></form>`;
+    const values = { prompt: item.prompt || "", ...(legacyPrompt ? { note: legacyPrompt } : {}), name: item.name, ...(item.kind === "self" ? { tags: item.tags } : {}) };
+    const { prompt, note, ...metadata } = fields;
+    dialog.innerHTML = `<form><div class="modal-header"><h2>编辑参考图片</h2><button type="button" class="icon-button" data-close aria-label="关闭弹窗">${icon("close")}</button></div><div class="reference-dialog-body"><div class="reference-editor-preview"></div><button type="button" class="button secondary compact" data-replace>${icon("upload")}替换图片</button><input type="file" accept="image/png,image/jpeg,image/webp" hidden data-file>${U.forms.html(note ? { prompt, note } : { prompt }, values)}<details class="reference-image-info"><summary>图片信息 ${icon("chevron")}</summary>${U.forms.html(metadata, values)}</details><div class="modal-footer"><button type="button" class="button secondary" data-cancel>取消</button><button type="submit" class="button">保存图片</button></div></div></form>`;
     document.body.append(dialog);
     const form = $('form', dialog), read = U.forms.bind(form, fields, values, { trackDirty: false });
     const file = $('[data-file]', dialog), preview = $('.reference-editor-preview', dialog);
     $('[data-input="prompt"]', form).maxLength = 500;
+    if (note) $('[data-input="note"]', form).maxLength = 500;
     $('[data-input="name"]', form).required = true;
     $('[data-input="name"]', form).maxLength = 80;
     let localUrl = "";
-    call("query", "reference_image", { asset_id: item.id }).then(result => {
-      if (dialog.isConnected && !file.files.length) preview.innerHTML = `<img src="${e(result.preview)}" alt="参考图片预览">`;
+    getPreview(item, () => dialog.open).then(result => {
+      if (result && dialog.open && !file.files.length) preview.innerHTML = `<img src="${e(result.preview)}" alt="参考图片预览">`;
     }).catch(error => { if (dialog.isConnected && !file.files.length) preview.textContent = error.message; });
     $('[data-replace]', dialog).onclick = () => file.click();
     file.onchange = () => {
@@ -4240,20 +4437,21 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         form.inert = true;
         try {
           const upload = file.files.length ? await call("upload", "source", {}, file.files[0]) : null;
-          const snapshot = await update("save", { asset_id: item.id, kind: item.kind, name: value.name, prompt: value.prompt,
+          await update("save", { asset_id: item.id, kind: item.kind, name: value.name, prompt: value.prompt,
             tags: item.kind === "self" ? value.tags : item.tags }, upload?.source_id || "");
-          onSaved(snapshot.assets.find(asset => asset.id === item.id));
+          if (note) onNote(value.note);
           dialog.close();
           U.toast("图片已保存");
         } finally { form.inert = false; }
       });
     };
-    dialog.addEventListener("close", () => { if (localUrl) URL.revokeObjectURL(localUrl); dialog.remove(); }, { once: true });
+    dialog.addEventListener("cancel", event => { if (form.inert) event.preventDefault(); });
+    dialog.addEventListener("close", () => { if (localUrl) URL.revokeObjectURL(localUrl); U.motion.retire(dialog); }, { once: true });
     U.bindSubmit(form, { shortcutOnly: true });
     dialog.showModal();
     U.selects.refresh(dialog);
   }
-  U.referenceComponents = { observe, refresh, update, toolbar, card, editor };
+  U.referenceComponents = { observe, refresh, update, toolbar, card, editor, clearPreviews: () => previews.clear() };
 })();
 
 (() => {
@@ -4263,9 +4461,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
 
   const confirmReferenceAction = U.confirmAction;
 
-  function confirmMultiple() {
-    const model = state.data?.settings.general.default_model || state.data?.default_model;
-    return confirmReferenceAction("确认多图参考能力", notice, model ? `当前默认模型：${model}` : "", "已确认支持");
+  function confirmMultiple(selectedModel = "") {
+    const model = selectedModel || state.data?.settings.general.default_model || state.data?.default_model;
+    const label = selectedModel ? "本次绘图模型" : "当前默认模型";
+    return confirmReferenceAction("确认多图参考能力", notice, model ? `${label}：${model}` : "", "已确认支持");
   }
 
   function assets(kind) { return (state.data.reference_assets?.assets || []).filter(item => item.kind === kind); }
@@ -4281,9 +4480,23 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     U.selects.refresh(document);
   }
 
-  function gallery(root, kind) {
+  const normalize = value => value.normalize("NFKC").trim().toLocaleLowerCase();
+  function gallery(root, kind, select = null) {
     const C = U.referenceComponents;
-    let page = 0, query = "";
+    const heading = kind === "self" ? "自我参考图库" : "参考图片";
+    let page = 0;
+    root.innerHTML = `${select ? "" : `<div class="reference-gallery-header"><h3>${heading}</h3></div>`}
+      <input type="search" data-library-search aria-label="搜索${heading}" placeholder="搜索图片名称、标签或提示词" hidden>
+      <div class="reference-gallery"></div>
+      <div class="reference-paging" hidden><button type="button" class="button secondary compact" data-prev>上一页</button><span data-page aria-live="polite"></span><button type="button" class="button secondary compact" data-next>下一页</button></div>`;
+    const search = $('[data-library-search]', root), grid = $('.reference-gallery', root);
+    if (!select) $('.reference-gallery-header', root).append(C.toolbar({ kind, onAsset() {
+      const last = Math.floor((assets(kind).length - 1) / 12);
+      if (!search.value && last === page) return;
+      search.value = "";
+      page = last;
+      render();
+    } }));
     async function mutate(operation, item) {
       if (operation === "delete") {
         const name = state.data.reference_assets.assets.find(asset => asset.id === item.asset_id).name;
@@ -4293,34 +4506,39 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     }
     function render() {
       const snapshot = state.data.reference_assets;
-      const entries = assets(kind).filter(item => [item.name, ...item.tags].join(" ").toLocaleLowerCase().includes(query));
-      page = Math.min(page, Math.max(0, Math.ceil(entries.length / 12) - 1));
-      root.innerHTML = `<div class="reference-gallery-header"><h3>${kind === "self" ? "自我参考图库" : "参考图片"}</h3></div><div class="reference-gallery"></div>${entries.length > 12 ? '<div class="reference-paging"><button type="button" class="button secondary compact" data-prev>上一页</button><span data-page></span><button type="button" class="button secondary compact" data-next>下一页</button></div>' : ""}`;
-      $('.reference-gallery-header', root).append(C.toolbar({ kind }));
-      const grid = $('.reference-gallery', root);
+      const all = assets(kind), query = normalize(search.value);
+      const entries = query ? all.filter(item => normalize([item.name, ...item.tags, item.prompt].join(" ")).includes(query)) : all;
+      search.hidden = !search.value && all.length <= 12;
+      const pages = Math.ceil(entries.length / 12);
+      page = Math.max(0, Math.min(page, pages - 1));
+      grid.replaceChildren();
       for (const item of entries.slice(page * 12, page * 12 + 12)) {
-        const siblings = assets(kind), index = siblings.findIndex(entry => entry.id === item.id);
-        const position = index > 0 ? snapshot.assets.findIndex(entry => entry.id === siblings[index - 1].id) : -1;
+        if (select) {
+          grid.append(C.card(item, { onEdit: () => select(item), actionLabel: "选择" }));
+          continue;
+        }
+        const index = all.indexOf(item);
+        const position = index > 0 ? snapshot.assets.indexOf(all[index - 1]) : -1;
         grid.append(C.card(item, {
           onEdit: () => C.editor(item),
           onRemove: () => U.buttonAction($(`[data-asset="${item.id}"] [data-remove-image]`, root), () => mutate("delete", { asset_id: item.id })),
           isDefault: snapshot.default_reference_id === item.id,
           onDefault: kind === "self" && snapshot.default_reference_id !== item.id ? () => mutate("default", { asset_id: item.id }).catch(U.error) : null,
-          onUp: index > 0 ? () => mutate("move", { asset_id: item.id, position }).catch(U.error) : null,
+          onUp: index > 0 && !query ? () => mutate("move", { asset_id: item.id, position }).catch(U.error) : null,
         }));
       }
-      if (!entries.length) grid.innerHTML = '<p class="muted">尚未上传参考图片</p>';
-      if ($('[data-prev]', root)) {
-        $('[data-page]', root).textContent = `${page + 1} / ${Math.ceil(entries.length / 12)}`;
-        $('[data-prev]', root).disabled = page === 0;
-        $('[data-next]', root).disabled = (page + 1) * 12 >= entries.length;
-        $('[data-prev]', root).onclick = () => { page--; render(); };
-        $('[data-next]', root).onclick = () => { page++; render(); };
-      }
+      if (!entries.length) grid.innerHTML = `<p class="muted">${query ? "没有匹配的图片" : "尚未上传参考图片"}</p>`;
+      $('.reference-paging', root).hidden = pages < 2;
+      $('[data-page]', root).textContent = `${page + 1} / ${pages}`;
+      $('[data-prev]', root).disabled = page === 0;
+      $('[data-next]', root).disabled = page + 1 >= pages;
     }
-    C.observe(root, render);
+    search.oninput = event => { event.stopPropagation(); page = 0; render(); };
+    search.onchange = event => event.stopPropagation();
+    $('[data-prev]', root).onclick = () => { page--; render(); };
+    $('[data-next]', root).onclick = () => { page++; render(); };
+    if (!select) C.observe(root, render);
     render();
-    return { filter(value) { query = value.trim().toLocaleLowerCase(); page = 0; render(); } };
   }
 
   function confirmButton(root) {
@@ -4364,16 +4582,18 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       const dialog = document.createElement("dialog");
       dialog.className = "reference-confirm reference-image-picker";
       dialog.setAttribute("aria-label", "选择参考图片");
-      dialog.innerHTML = `<div class="modal-header"><h2>选择参考图片</h2><button type="button" class="icon-button" data-close aria-label="关闭弹窗">${icon("close")}</button></div><div class="reference-dialog-body"><div class="reference-gallery"></div></div>`;
-      const grid = $('.reference-gallery', dialog);
-      for (const item of assets("preset")) {
-        const select = () => { if (row.isConnected) appendBinding(item.id); dialog.close(); };
-        grid.append(C.card(item, { onEdit: select, actionLabel: "选择" }));
-      }
-      if (!assets("preset").length) grid.innerHTML = '<p class="hint">尚未上传参考图片</p>';
+      dialog.innerHTML = `<div class="modal-header"><h2>选择参考图片</h2><button type="button" class="icon-button" data-close aria-label="关闭弹窗">${icon("close")}</button></div><div class="reference-dialog-body"></div>`;
+      gallery($('.reference-dialog-body', dialog), "preset", item => {
+        if (bindings().some(binding => $('[data-input="asset_id"]', binding).value === item.id)) {
+          toast("此预设已选择这张图片");
+          return;
+        }
+        if (row.isConnected) appendBinding(item.id);
+        dialog.close();
+      });
       document.body.append(dialog);
       $('[data-close]', dialog).onclick = () => dialog.close();
-      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      dialog.addEventListener("close", () => U.motion.retire(dialog), { once: true });
       dialog.showModal();
     }
     const toolbar = C.toolbar({ kind: "preset", onChoose: chooseImage,
@@ -4385,7 +4605,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     management.className = "preset-asset-manager";
     management.innerHTML = `<summary>管理已上传图片 ${icon("chevron")}</summary><div data-preset-assets></div>`;
     field.append(management);
-    management.ontoggle = () => { if (management.open) gallery($('[data-preset-assets]', management), "preset"); };
+    management.ontoggle = () => {
+      const manager = $('[data-preset-assets]', management);
+      if (management.open && !manager.childElementCount) gallery(manager, "preset");
+    };
     function render() {
       for (const binding of bindings()) {
         binding.classList.add("reference-binding-row");
@@ -4403,13 +4626,11 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         if (!item) continue;
         const prompt = [...new Set([item.prompt, legacyPrompt].filter(Boolean))].join(", ");
         binding.append(C.card(item, { prompt,
-          onEdit: () => C.editor(item, { prompt, onSaved() {
-            if (!binding.isConnected) return;
-            const changed = $('[data-input="role"]', binding).value !== "base" || $('[data-input="subject_id"]', binding).value || $('[data-input="note"]', binding).value;
-            $('[data-input="role"]', binding).value = "base";
-            $('[data-input="subject_id"]', binding).value = "";
-            $('[data-input="note"]', binding).value = "";
-            if (changed) binding.dispatchEvent(new Event("input", { bubbles: true }));
+          onEdit: () => C.editor(item, { legacyPrompt, onNote(value) {
+            // 旧预设的用途、主体和补充提示只属于该预设，不能合并到所有预设共享的图片。
+            if (!binding.isConnected || value === legacyPrompt) return;
+            $('[data-input="note"]', binding).value = value;
+            binding.dispatchEvent(new Event("input", { bubbles: true }));
           } }),
           onRemove: () => $('[data-remove-object]', binding).click(),
         }));
@@ -4429,7 +4650,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     const origin = list.closest(".form-grid"), field = list.closest('[data-field="presets"]');
     const manager = document.createElement("div");
     manager.className = "preset-manager";
-    manager.innerHTML = `<div class="preset-modebar"><div class="reference-preset-tabs" role="group" aria-label="预设类型"><button type="button" class="button secondary" data-kind="text_to_image">文生图预设</button><button type="button" class="button secondary" data-kind="image_to_image">图生图预设</button></div><span class="hint" data-preset-count></span></div><section class="settings-card preset-defaults"><div class="preset-default-description"><h3 data-default-title></h3></div><div data-preset-defaults></div></section><div class="preset-body"><aside class="settings-card preset-library"><div class="preset-library-heading"><h3>我的预设</h3><button type="button" class="icon-button" data-new-preset aria-label="新建预设" title="新建预设">${icon("plus")}</button></div><label class="preset-search">${icon("search")}<input type="search" data-preset-search placeholder="搜索名称或 tag" aria-label="搜索预设"></label><div class="preset-list" data-preset-list></div></aside><div class="preset-editor" data-preset-editor><div class="settings-card preset-empty" data-preset-empty hidden>${icon("layers")}<h3>还没有预设</h3><p class="hint">保存常用的画面风格，下次创作直接使用。</p><button type="button" class="button secondary" data-empty-new>${icon("plus")}新建预设</button></div></div></div>`;
+    manager.innerHTML = `<div class="preset-modebar"><div class="reference-preset-tabs" role="group" aria-label="预设类型"><button type="button" class="button secondary" data-kind="text_to_image">文生图预设</button><button type="button" class="button secondary" data-kind="image_to_image">图生图预设</button></div><span class="hint" data-preset-count></span></div><section class="settings-card preset-defaults"><div data-preset-defaults></div></section><div class="preset-body"><div class="settings-card preset-library"><div class="preset-library-heading"><h3>我的预设</h3><button type="button" class="icon-button" data-new-preset aria-label="新建预设" title="新建预设">${icon("plus")}</button></div><label class="preset-search">${icon("search")}<input type="search" data-preset-search placeholder="搜索名称或标签" aria-label="搜索预设"></label><div class="preset-list" data-preset-list></div></div><div class="preset-editor" data-preset-editor><div class="settings-card preset-empty" data-preset-empty hidden>${icon("layers")}<h3>还没有预设</h3><p class="hint">保存常用的画面风格，下次创作直接使用。</p><button type="button" class="button secondary" data-empty-new>${icon("plus")}新建预设</button></div></div></div>`;
     root.prepend(manager);
     const editor = $('[data-preset-editor]', manager), defaults = $('[data-preset-defaults]', manager);
     for (const key of ["image_edit_presets_enabled", "default_style", "default_image_edit_preset"]) {
@@ -4443,6 +4664,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     const input = (row, key) => $(`[data-input="${key}"]`, row);
     const value = (row, key) => input(row, key)?.value || "";
     const typeOf = row => value(row, "preset_type");
+    const tagsOf = row => [...row.querySelectorAll('[data-field="tags"] [data-tag-value]')].map(tag => tag.value).filter(Boolean);
 
     function decorate(row) {
       if (row.dataset.referenceBound) return;
@@ -4472,19 +4694,25 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       update();
       if (reveal && window.matchMedia("(max-width: 760px)").matches) row.scrollIntoView({ block: "start", behavior: "instant" });
     }
-    function update() {
+    function update(searchChanged = false) {
       state.presetKind = active;
       const all = rows();
       all.forEach(decorate);
-      const query = search.value.trim().toLocaleLowerCase();
+      const query = normalize(search.value);
       const kindRows = all.filter(row => typeOf(row) === active);
-      const matching = kindRows.filter(row => [value(row, "name"), value(row, "description"), ...row.querySelectorAll('[data-field="tags"] [data-tag-value]')].map(item => typeof item === "string" ? item : item.value).join(" ").toLocaleLowerCase().includes(query));
+      const matching = query ? kindRows.filter(row => normalize([value(row, "name"), value(row, "description"), ...tagsOf(row)].join(" ")).includes(query)) : kindRows;
+      // 筛选后改名不能把正在编辑的卡片隐藏，下一次搜索再应用完整筛选。
+      if (query && !searchChanged && kindRows.includes(selected) && !matching.includes(selected))
+        matching.unshift(selected);
       if (!matching.includes(selected)) selected = matching.find(row => value(row, "name") === state.presetSelection?.[active]) || matching[0] || null;
       state.presetSelection = { ...state.presetSelection, [active]: selected ? value(selected, "name") : "" };
       manager.querySelectorAll('[data-kind]').forEach(button => button.setAttribute("aria-pressed", String(button.dataset.kind === active)));
-      U.motion.segmented($('.reference-preset-tabs', manager));
+      const tabs = $('.reference-preset-tabs', manager);
+      if (tabs.dataset.active !== active) {
+        tabs.dataset.active = active;
+        U.motion.segmented(tabs);
+      }
       $('[data-preset-count]', manager).textContent = `${kindRows.length} 个${active === "text_to_image" ? "文生图" : "图生图"}预设`;
-      $('[data-default-title]', manager).textContent = active === "text_to_image" ? "文生图的默认选择" : "图生图默认设置";
       for (const key of ["image_edit_presets_enabled", "default_image_edit_preset"]) $(`[data-field="${key}"]`, defaults).hidden = active !== "image_to_image";
       $('[data-field="default_style"]', defaults).hidden = active !== "text_to_image";
       const defaultName = $(`[data-input="${active === "text_to_image" ? "default_style" : "default_image_edit_preset"}"]`, defaults).value;
@@ -4502,13 +4730,13 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       displayed = selected;
       const focused = document.activeElement?.closest('[data-preset-index]');
       const focusedIndex = focused && navigation.contains(focused) ? focused.dataset.presetIndex : null;
-      navigation.innerHTML = matching.map(row => `<button type="button" class="preset-list-item ${row === selected ? "active" : ""}" aria-pressed="${row === selected}" data-preset-index="${all.indexOf(row)}"><span class="preset-item-icon">${icon(active === "text_to_image" ? "sparkles" : "images")}</span><span><strong>${e(value(row, "name") || "未命名预设")}</strong><small>${e(value(row, "description") || "")}</small></span>${value(row, "name") === defaultName ? '<span class="preset-badge">默认</span>' : !input(row, "enabled").checked ? '<span class="preset-badge">停用</span>' : ""}</button>`).join("") || '<p class="hint preset-no-match">没有匹配的预设</p>';
+      navigation.innerHTML = matching.map(row => `<button type="button" class="preset-list-item ${row === selected ? "active" : ""}" aria-pressed="${row === selected}" data-preset-index="${all.indexOf(row)}"><span class="preset-item-icon">${icon(active === "text_to_image" ? "sparkles" : "images")}</span><span><strong>${e(value(row, "name") || "未命名预设")}</strong><small>${e(tagsOf(row).join(" · ") || value(row, "description") || "")}</small></span>${value(row, "name") === defaultName ? '<span class="preset-badge">默认</span>' : !input(row, "enabled").checked ? '<span class="preset-badge">停用</span>' : ""}</button>`).join("") || '<p class="hint preset-no-match">没有匹配的预设</p>';
       navigation.querySelectorAll('[data-preset-index]').forEach(button => { button.onclick = () => choose(all[Number(button.dataset.presetIndex)], true); });
       if (focusedIndex !== null) $(`[data-preset-index="${focusedIndex}"]`, navigation)?.focus({ preventScroll: true });
       const empty = $('[data-preset-empty]', manager);
       empty.hidden = Boolean(selected);
       $("h3", empty).textContent = query ? "没有匹配的预设" : "还没有这类预设";
-      $("p", empty).textContent = query ? "试试其他名称或 tag，也可以清空搜索。" : "新建一个预设，保存常用的画面描述。";
+      $("p", empty).textContent = query ? "试试其他名称或标签，也可以清空搜索。" : "新建一个预设，保存常用的画面描述。";
     }
     function addPreset() {
       search.value = "";
@@ -4529,9 +4757,11 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     $('[data-new-preset]', manager).onclick = addPreset;
     $('[data-empty-new]', manager).onclick = addPreset;
     manager.querySelectorAll('[data-kind]').forEach(button => { button.onclick = () => { active = button.dataset.kind; search.value = ""; selected = null; update(); }; });
-    search.addEventListener("input", event => { event.stopPropagation(); update(); });
+    search.addEventListener("input", event => { event.stopPropagation(); update(true); });
     search.addEventListener("keydown", event => { if (event.key === "Enter") { event.preventDefault(); event.stopPropagation(); } });
     const changed = event => {
+      const key = event.target.closest("[data-field]")?.dataset.field;
+      if (!["name", "description", "tags", "preset_type", "enabled", "default_style", "default_image_edit_preset"].includes(key)) return;
       const row = event.target.closest('[data-array-object]');
       if (event.target.dataset.input === "preset_type" && row && row.parentElement === list) {
         active = event.target.value;
@@ -4542,7 +4772,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     };
     root.addEventListener("input", changed);
     root.addEventListener("change", changed);
-    const observer = new MutationObserver(update);
+    const observer = new MutationObserver(() => update());
     observer.observe(list, { childList: true });
     const reset = event => {
       if (event.detail.key !== "presets") { update(); return; }
@@ -4571,11 +4801,14 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     const refs = all.general.references, old = previous.general.references;
     const changed = JSON.stringify(refs.self_reference_ids) !== JSON.stringify(old.self_reference_ids);
     if (!refs.self_reference_enabled && changed) refs.multi_reference_confirmed = false;
-    const combination = refs.allow_chat_material_search || refs.allow_web_material_search || all.style.image_edit_presets_enabled && all.style.presets.some(preset => preset.reference_bindings.length);
+    const materials = refs.allow_chat_material_search || refs.allow_web_material_search;
+    const hasPresetImage = preset => all.style.image_edit_presets_enabled && preset.enabled && preset.reference_bindings.length > 0;
+    const combination = materials || all.style.presets.some(hasPresetImage);
     const selfNeeds = refs.self_reference_enabled && (refs.self_reference_ids.length > 1 || combination) && (changed || !refs.multi_reference_confirmed);
     const presets = all.style.presets.filter(preset => {
       const before = previous.style.presets.find(item => item.name === preset.name);
-      return preset.reference_bindings.length > 1 && (!preset.multi_reference_confirmed || JSON.stringify(preset.reference_bindings) !== JSON.stringify(before?.reference_bindings));
+      const multiple = preset.reference_bindings.length > 1 || (hasPresetImage(preset) && (refs.self_reference_enabled || materials));
+      return multiple && (!preset.multi_reference_confirmed || JSON.stringify(preset.reference_bindings) !== JSON.stringify(before?.reference_bindings));
     });
     const materialNeeds = refs.allow_material_multi_reference && !old.allow_material_multi_reference;
     if (!selfNeeds && !presets.length && !materialNeeds) return true;
@@ -4611,13 +4844,13 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         <label class="inline-choice"${fromPreset ? " hidden" : ""}><input type="checkbox" role="switch" class="toggle" data-images-only>仅显示可能的绘图模型</label>
       </div>
       <div class="model-picker-results">
-        <div class="model-picker-summary">
+        <div class="model-picker-summary" role="group" aria-label="模型来源和筛选结果" tabindex="0">
           <p class="hint" data-count aria-live="polite"></p>
           <p class="hint" data-status role="status" aria-live="polite">正在获取模型…</p>
         </div>
         <div class="model-picker-list" data-model-list role="group" aria-label="${fromPreset ? "预设模型" : "接口返回的模型"}" tabindex="0"></div>
       </div>
-      <p class="hint model-picker-selection-hint">全选当前筛选结果；清空取消全部新勾选，已有模型保留。</p>
+      <p class="hint model-picker-selection-hint">全选只选当前筛选结果。清空选择会保留已有模型。</p>
     </div>
     <div class="modal-footer model-picker-footer">
       <div class="model-picker-toolbar">
@@ -4638,23 +4871,25 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     const current = () => dialog.isConnected && dialog.open && form.isConnected && version === state.modalVersion;
     function visibleModels() {
       const query = $("[data-search]", dialog).value.trim().toLocaleLowerCase();
+      const onlyImages = $("[data-images-only]", dialog).checked;
       return models.filter((model) =>
-        (!$("[data-images-only]", dialog).checked || model.image_candidate) &&
+        (!onlyImages || model.image_candidate) &&
         (!query || `${model.id} ${model.label}`.toLocaleLowerCase().includes(query)),
       );
     }
-    function updateCount() {
-      $("[data-count]", dialog).textContent = `显示 ${visibleModels().length} / ${models.length} 个 · 已选 ${selected.size} 个新模型`;
+    function updateCount(visible = visibleModels()) {
+      $("[data-count]", dialog).textContent = `显示 ${visible.length} / ${models.length} 个 · 已选 ${selected.size} 个新模型`;
       $("[data-apply]", dialog).disabled = selected.size === 0;
-      $("[data-select-visible]", dialog).disabled = !visibleModels().some((model) => !existing.has(model.id));
+      $("[data-select-visible]", dialog).disabled = !visible.some((model) => !existing.has(model.id));
       $("[data-clear-selection]", dialog).disabled = selected.size === 0;
     }
     function renderList() {
-      list.innerHTML = visibleModels().map((model) => {
+      const visible = visibleModels();
+      list.innerHTML = visible.map((model) => {
         const added = existing.has(model.id);
         return `<label class="model-picker-item"><input type="checkbox" data-model-id="${e(model.id)}" ${added || selected.has(model.id) ? "checked" : ""} ${added ? "disabled" : ""}><span><strong>${e(model.label)}</strong>${model.label !== model.id ? `<small>${e(model.id)}</small>` : ""}${added ? '<small>已在当前模型列表中</small>' : ""}</span></label>`;
       }).join("") || '<p class="hint">没有匹配的模型，可修改搜索条件或关闭绘图模型筛选。</p>';
-      updateCount();
+      updateCount(visible);
     }
     async function load() {
       $("[data-retry]", dialog).hidden = true;
@@ -4714,7 +4949,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     parent.addEventListener("close", close);
     dialog.addEventListener("close", () => {
       parent.removeEventListener("close", close);
-      dialog.remove();
+      U.motion.retire(dialog);
     }, { once: true });
     document.body.append(dialog);
     dialog.showModal();
@@ -4914,6 +5149,18 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         form.inert = true;
         form.setAttribute("aria-busy", "true");
         try {
+          if (record?.has_api_key && !keyControls.clearApiKey() && !config.api_key?.trim()
+              && typeof config.base_url === "string" && config.base_url !== record.config?.base_url) {
+            const origin = value => {
+              if (!value) return "default";
+              try { return new URL(value).origin; } catch { return null; }
+            };
+            if (origin(config.base_url) !== origin(record.config?.base_url)) {
+              const accepted = await U.confirmAction("更换服务地址", "向新地址发送已保存的 API Key 吗？",
+                "仅在信任新服务时保留密钥。也可以取消并填写新的 API Key。", "保留密钥并保存");
+              if (!accepted || !current()) return;
+            }
+          }
           const result = await call("action", "provider_save", {
             provider_json: JSON.stringify({
               id: record?.id || "",
@@ -4954,8 +5201,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       "选择绘图平台",
       `<div class="catalog-grid">${state.data.catalog
         .map((item) => {
-          const added = false;
-          return `<button class="catalog-option" data-kind="${e(item.kind)}" ${added ? "disabled" : ""}><span class="provider-icon">${e(item.name.slice(0, 1))}</span><span>${e(item.name)}<small>${added ? "已添加，可在平台卡片中编辑" : item.kind === "openai" ? "OpenAI、New API 等兼容服务" : "添加并配置模型"}</small></span></button>`;
+          return `<button class="catalog-option" data-kind="${e(item.kind)}"><span class="provider-icon">${e(item.name.slice(0, 1))}</span><span>${e(item.name)}<small>${item.kind === "openai" ? "OpenAI、New API 等兼容服务" : "添加并配置模型"}</small></span></button>`;
         })
         .join("")}</div>`,
     );
@@ -4978,7 +5224,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
           } catch {
             /* 非 URL 的配置仍作为纯文本显示。 */
           }
-          return `<article class="panel provider-card" data-provider="${e(item.id)}"><div class="provider-top"><span class="provider-icon">${e(kind.name.slice(0, 1))}</span><div class="provider-name"><h3>${e(item.name)}</h3><small>${e(kind.name)}</small></div><button type="button" class="provider-switch" data-toggle role="switch" aria-checked="${item.config.enabled}" aria-label="启用平台：${e(item.name)}"><span class="provider-switch-track" aria-hidden="true"></span></button></div><div class="provider-endpoint">${e(host || "使用平台默认地址")}</div><div class="provider-models">${models
+          return `<article class="panel provider-card" data-provider="${e(item.id)}"><div class="provider-top"><span class="provider-icon">${e(kind.name.slice(0, 1))}</span><div class="provider-name"><h2>${e(item.name)}</h2><small>${e(kind.name)}</small></div><button type="button" class="provider-switch" data-toggle role="switch" aria-checked="${item.config.enabled}" aria-label="启用平台：${e(item.name)}"><span class="provider-switch-track" aria-hidden="true"></span></button></div><div class="provider-endpoint">${e(host || "使用平台默认地址")}</div><div class="provider-models">${models
             .slice(0, 4)
             .map((model) => `<span class="pill">${e(model)}</span>`)
             .join(
@@ -5026,7 +5272,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         buttonAction(event.currentTarget, async () => {
           const result = await call("action", "provider_delete", {
             provider_id: item.id,
-            revision: state.data.revision,
+            revision,
           });
           let refreshError = null;
           try {
@@ -5041,6 +5287,114 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     });
   };
   U.addPlatform = addPlatform;
+})();
+
+(() => {
+  "use strict";
+  const U = window.DrawpicUI, { state, $, call } = U;
+  const tagList = value => value.split(/[,，]/).map(tag => tag.trim()).filter(Boolean);
+
+  // 预览只读当前保存的配置。模型判断、历史读取和网络搜索留到用户提交以后。
+  function bindPreview(mode) {
+    const form = $("#draw-form"), prompt = $("#draw-prompt"), style = $("#draw-style");
+    const reference = mode === "edit_image" ? $("#reference-self") : null;
+    const tags = reference ? $("#reference-tags") : null;
+    const label = $("#studio-preset-description"), gallery = reference ? $("#studio-gallery-selection") : null;
+    let timer, pending, signature;
+    const active = () => state.view === "studio" && form.isConnected && form === $("#draw-form");
+    const options = () => ({
+      task_type: mode, prompt: prompt.value, style: style.value,
+      self_reference: reference?.value || "off",
+      tags: tags && reference.value !== "off" ? tagList(tags.value) : [],
+    });
+    const show = (node, text) => {
+      if (!node) return;
+      node.hidden = !text;
+      node.textContent = text;
+    };
+    const hasPresets = state.data.presets.some(item => item.enabled && (
+      mode === "draw" ? item.preset_type === "text_to_image"
+        : state.data.settings.style.image_edit_presets_enabled && (item.preset_type === "image_to_image" || item.apply_to_image_edit)
+    ));
+    function load(input) {
+      const request_json = JSON.stringify(input);
+      if (signature !== request_json) {
+        signature = request_json;
+        pending = call("query", "reference_preview", { request_json }, null, { current: active });
+        const started = pending;
+        started.catch(() => { if (pending === started) signature = null; });
+      }
+      return pending;
+    }
+    function schedule() {
+      clearTimeout(timer);
+      const input = options();
+      const selected = state.data.presets.find(item => item.name === input.style);
+      show(label, selected?.description || "");
+      show(gallery, "");
+      if (!input.prompt.trim() || ((!hasPresets || input.style === "none") && input.self_reference === "off")) return;
+      timer = setTimeout(async () => {
+        if (!active()) return;
+        const current = () => active() && JSON.stringify(options()) === JSON.stringify(input);
+        try {
+          const result = await load(input);
+          if (!current()) return;
+          if (result.preset) {
+            const detail = input.style ? selected?.description
+              : result.matched_tags.length ? `命中 ${result.matched_tags.join("、")}` : "默认预设";
+            const parts = [input.style ? "" : result.preset, detail, result.preset_images ? `${result.preset_images} 张预设图` : ""];
+            show(label, parts.filter(Boolean).join(" · "));
+          } else if (!input.style && hasPresets) show(label, "未匹配到预设");
+          if (input.self_reference !== "off") {
+            if (result.self_mode === "off") {
+              show(gallery, input.tags.length ? "当前描述未提及机器人。要使用所选标签，请选择“明确描绘机器人自身”。" : "");
+            } else {
+              const title = (result.self_mode || input.self_reference) === "auto" ? "描绘机器人时使用" : "将使用";
+              show(gallery, result.self_images.length ? title + "「" + result.self_images.join("、") + "」" : "还没有自我参考图");
+            }
+          }
+        } catch (error) {
+          if (current()) show(label, error.message);
+        }
+      }, 450);
+    }
+    prompt.addEventListener("input", schedule);
+    style.addEventListener("change", schedule);
+    tags?.addEventListener("input", schedule);
+    reference?.addEventListener("change", schedule);
+    schedule();
+
+    async function confirm(request, values) {
+      if (!request.source_ids.length && !values.material_sources.length && values.self_reference === "off") return true;
+      if (!hasPresets && values.self_reference === "off") return true;
+      const snapshot = () => JSON.stringify([
+        options(), $("#draw-model").value, $("#draw-negative").value, $("#draw-delivery").value,
+        $("#draw-stream").value, $("#reference-chat").checked, $("#reference-web").checked,
+        state.sources.map(item => item.source_id),
+      ]);
+      const submitted = snapshot();
+      function current() {
+        if (!active()) return false;
+        if (submitted === snapshot()) return true;
+        U.toast("绘图设置已更改，请重新确认");
+        return false;
+      }
+      const preview = await load({ task_type: request.task_type, prompt: request.prompt, style: request.style,
+        self_reference: values.self_reference, tags: values.self_reference_tags });
+      if (!current()) return false;
+      const possible = request.source_ids.length + preview.preset_images + preview.self_images.length
+        + Number(values.material_sources.length > 0);
+      if (possible > 1 && ((preview.preset_images && !preview.preset_confirmed) ||
+        (preview.self_images.length && !preview.self_confirmed))) {
+        if (!(await U.referenceUI.confirmMultiple(request.model)) || !current()) return false;
+        values.multi_reference_confirmed = true;
+      }
+      return true;
+    }
+    return { confirm, tagList };
+  }
+
+  U.bindReferencePreview = bindPreview;
 })();
 
 (() => {
@@ -5109,29 +5463,38 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       };
     });
   }
+  let uploadProgress = "";
+  function showUploadProgress(text) {
+    uploadProgress = text;
+    if (state.view !== "studio" || mode !== "edit_image") return;
+    const button = $("#source-button"), submit = $("#start-drawing");
+    if (!button || !submit) return;
+    button.disabled = !!text;
+    button.textContent = text || "选择图片";
+    submit.disabled = !!text;
+  }
   async function upload(files) {
+    if (!files.length || uploadProgress || $("#start-drawing").disabled) return;
     if (state.sources.length + files.length > 8) {
       toast("最多选择 8 张源图");
       return;
     }
-    const button = $("#source-button");
-    button.disabled = true;
     try {
-      for (const file of files) {
+      for (const [index, file] of files.entries()) {
+        const label = files.length > 1 ? `上传 ${index + 1}/${files.length}` : "上传中";
+        showUploadProgress(label);
         const result = await call("upload", "source", {}, file, {
-          onProgress: (percent) => {
-            button.textContent = `上传中 ${Math.round(percent)}%`;
-          },
+          onProgress: percent => showUploadProgress(`${label} ${Math.round(percent)}%`),
         });
+        if (!result?.source_id) throw new Error("没有收到图片信息，请重新上传");
         state.sources.push(result);
+        state.requestId = null;
         bindSources();
       }
-      state.requestId = null;
     } catch (error) {
       U.error(error);
     } finally {
-      button.disabled = false;
-      button.innerHTML = `${icon("upload")}选择源图片`;
+      showUploadProgress("");
     }
   }
   async function updateResult() {
@@ -5154,7 +5517,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
           index: 0,
         });
         if (!current()) return;
-        node.innerHTML = `<img class="preview-image" src="${e(preview.data_url)}" alt="生成的图片"><div class="result-meta"><span class="pill ${e(result.status)}">${e(U.statusLabel(result.status, result.delivery_unconfirmed))}</span><span class="pill">${e(preview.width)} × ${e(preview.height)}</span></div><p class="hint">${e(result.message)}</p><button id="studio-detail" class="button secondary wide" style="margin-top:16px">查看全部图片 ${icon("arrow")}</button>`;
+        node.innerHTML = `<img class="preview-image" src="${e(preview.data_url)}" alt="生成的图片"><div class="result-meta"><span class="pill ${e(result.status)}">${e(U.statusLabel(result.status, result.delivery_unconfirmed))}</span><span class="pill">${e((preview.original || preview).width)} × ${e((preview.original || preview).height)}</span></div><p class="hint">${e(result.message)}</p><button id="studio-detail" class="button secondary wide" style="margin-top:16px">查看全部图片 ${icon("arrow")}</button>`;
         $("#studio-detail").onclick = () => U.openTask(result.task_id);
       } else {
         node.innerHTML = `<div class="placeholder-art">${icon(result.status === "running" ? "clock" : "images")}<span>${e(U.statusLabel(result.status, result.delivery_unconfirmed))}</span><small>${e(result.message)}</small></div><div class="result-meta"><span class="pill">${e(result.model)}</span><span class="pill">${e(result.task_id)}</span></div>`;
@@ -5163,6 +5526,11 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       retry = ["pending", "running"].includes(result.status);
     } catch (error) {
       if (!current()) return;
+      if (error.workspaceRejected) {
+        const node = $("#studio-result");
+        if (node) node.innerHTML = U.empty("无法查看这项任务", error.message);
+        return;
+      }
       retry = true;
       if (!queryFailed) U.error(error);
       queryFailed = true;
@@ -5186,6 +5554,10 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       };
     });
   }
+  function clearSubmission(entry) {
+    if (submissions.get(entry.signature) === entry) submissions.delete(entry.signature);
+    if (state.requestId === entry.id) state.requestId = null;
+  }
   async function submitSnapshot(entry) {
     if (entry.pending) return;
     entry.pending = true;
@@ -5194,9 +5566,9 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     renderSubmissions();
     try {
       const result = await call("action", "submit", { request_json: entry.json });
-      if (submissions.get(entry.signature) === entry) submissions.delete(entry.signature);
+      if (typeof result?.task_id !== "string" || !result.task_id.trim()) throw new Error("没有收到任务编号，请先查看绘图任务");
       const currentRequest = state.requestId === entry.id;
-      if (currentRequest) state.requestId = null;
+      clearSubmission(entry);
       // An older receipt cannot replace the task selected by a newer submission.
       if (version === submissionVersion) {
         state.lastTask = result.task_id;
@@ -5204,7 +5576,12 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
           U.motion.reveal($(".studio-preview"));
         await updateResult();
       }
-      toast("绘图任务已提交");
+      toast(result.reused ? "已找回原任务" : "绘图任务已提交");
+    } catch (error) {
+      // 明确拒绝的首次提交无需恢复。丢过回执的请求继续保留原键，避免再次扣费。
+      if (error.workspaceRejected && !entry.uncertain) clearSubmission(entry);
+      else entry.uncertain = true;
+      throw error;
     } finally {
       entry.pending = false;
       renderSubmissions();
@@ -5229,7 +5606,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     const styles = state.data.settings.style;
     const inherited = state.data.presets.find(preset => preset.name === styles.default_style && preset.apply_to_image_edit);
     const defaultPreset = mode === "draw" ? styles.default_style : styles.default_image_edit_preset || inherited?.name;
-    const presetCaption = mode === "edit_image" && !styles.image_edit_presets_enabled ? "图生图预设已关闭" : `自动匹配${defaultPreset ? ` · 默认：${defaultPreset}` : " · 未设置默认"}`;
+    const presetCaption = mode === "edit_image" && !styles.image_edit_presets_enabled ? "图生图预设已关闭" : `自动匹配${defaultPreset ? ` · 默认：${defaultPreset}` : ""}`;
 
     const presetOptions = state.data.presets
       .filter(item => item.enabled && (mode === "draw" ? item.preset_type === "text_to_image" : styles.image_edit_presets_enabled && (item.preset_type === "image_to_image" || item.apply_to_image_edit)))
@@ -5239,7 +5616,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         <summary><span>${icon("layers")}参考素材</span><span class="disclosure-note">按需使用 ${icon("chevron")}</span></summary>
         <div class="disclosure-body">
           <div class="field"><label for="reference-self">机器人自身</label><select id="reference-self" ${refs.self_reference_enabled ? "" : "disabled"}><option value="off">不使用自我参考</option><option value="auto" ${refs.self_reference_enabled ? "selected" : ""}>根据原始描述识别</option><option value="required">明确描绘机器人自身</option></select>${!refs.self_reference_enabled ? '<p class="hint">请先在“预设参考 → 自我参考”中开启。</p>' : ""}</div>
-          <div class="field"><label for="reference-tags">参考图 tag <span class="label-optional">可选</span></label><input id="reference-tags" placeholder="例如：冬装，居家"><p class="hint">未命中 tag 时使用图库默认图。</p></div>
+          <div class="field"><label for="reference-tags">参考图标签 <span class="label-optional">可选</span></label><input id="reference-tags" placeholder="例如：冬装，居家"><p class="hint" id="studio-gallery-selection" role="status" hidden></p></div>
           <label class="reference-source-option"><span><strong>从聊天取材</strong><small>${refs.allow_chat_material_search ? `最多检查 ${e(refs.chat_material_search_limit)} 条近期消息` : "请先在“预设参考 → 素材来源”中开启"}</small></span><input id="reference-chat" type="checkbox" role="switch" class="toggle" ${refs.allow_chat_material_search ? "" : "disabled"}></label>
           <label class="reference-source-option"><span><strong>从网络取材</strong><small>${refs.allow_web_material_search ? (refs.web_search_provider === "deepseek" ? "使用 DeepSeek Search API" : "使用 MaiBot 的联网搜索服务") : "请先在“预设参考 → 素材来源”中开启"}</small></span><input id="reference-web" type="checkbox" role="switch" class="toggle" ${refs.allow_web_material_search ? "" : "disabled"}></label>
 
@@ -5282,12 +5659,12 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
             <div class="field prompt-field"><div class="studio-label"><label for="draw-prompt">${mode === "draw" ? "画面描述" : "希望怎样修改画面？"}</label><span class="label-optional">主体 · 环境 · 光线</span></div><textarea id="draw-prompt" class="prompt-input" maxlength="16000" required placeholder="${mode === "draw" ? "例如：橘猫坐在窗边，午后阳光落在木地板上，柔和的水彩质感。" : "例如：保留人物和姿态，把背景换成傍晚的海边，使用柔和暖光。"}"></textarea></div>
             <div class="studio-models">
               <div class="field"><label for="draw-model">绘图模型</label><select id="draw-model" required${state.data.default_model_error ? ' aria-describedby="draw-model-error"' : ""}>${modelOptions()}</select>${state.data.default_model_error ? `<p id="draw-model-error" class="hint" role="status">${e(state.data.default_model_error)}。请选择完整的“平台实例 / 模型”名称；可在插件设置中更新默认模型。</p>` : ""}</div>
-              <div class="field"><div class="studio-label"><label for="draw-style">绘图预设</label><button type="button" id="studio-presets" class="button ghost compact">管理 ${icon("arrow")}</button></div><select id="draw-style"><option value="">${e(presetCaption)}</option><option value="none">不使用预设</option>${presetOptions}</select><p class="hint" id="studio-preset-description" hidden></p></div>
+              <div class="field"><div class="studio-label"><label for="draw-style">绘图预设</label><button type="button" id="studio-presets" class="button ghost compact">管理 ${icon("arrow")}</button></div><select id="draw-style"><option value="">${e(presetCaption)}</option><option value="none">不使用预设</option>${presetOptions}</select><p class="hint" id="studio-preset-description" role="status" hidden></p></div>
             </div>
-            ${mode === "edit_image" ? `<section class="studio-source"><div class="studio-label"><h3>参考图片</h3><span class="label-optional">最多 8 张，依模型支持</span></div><div class="upload-zone" id="upload-zone">${icon("upload")}<div><strong>拖放图片到这里</strong><small>也可从设备选择 PNG、JPG 或 WebP</small></div><button type="button" id="source-button" class="button secondary compact">选择图片</button><input type="file" id="source-file" accept="image/png,image/jpeg,image/webp" multiple hidden></div><div class="source-list" id="source-list"></div></section>` : ""}
+            ${mode === "edit_image" ? `<section class="studio-source"><div class="studio-label"><h2>参考图片</h2><span class="label-optional">最多 8 张，依模型支持</span></div><div class="upload-zone" id="upload-zone">${icon("upload")}<div><strong>拖放图片到这里</strong><small>也可从设备选择 PNG、JPG 或 WebP</small></div><button type="button" id="source-button" class="button secondary compact">选择图片</button><input type="file" id="source-file" accept="image/png,image/jpeg,image/webp" multiple hidden></div><div class="source-list" id="source-list"></div></section>` : ""}
             ${referenceControls}
             <details class="control-disclosure" id="negative-options"><summary><span>${icon("sliders")}反向提示词</span><span class="disclosure-note">可选 ${icon("chevron")}</span></summary><div class="disclosure-body"><div class="field"><label for="draw-negative">不希望出现的内容</label><textarea id="draw-negative" rows="3" maxlength="16000" placeholder="例如：模糊、水印、过度曝光"></textarea></div></div></details>
-            <section class="studio-delivery"><div class="field"><label for="draw-delivery">结果处理</label><select id="draw-delivery"><option value="web">仅在工作台查看</option><option value="chat">同时发送到聊天</option></select></div><div id="delivery-fields" hidden><div class="field-row"><div class="field"><label for="chat-platform">聊天平台</label><input id="chat-platform" value="qq" maxlength="80"></div><div class="field stream-load"><button type="button" id="load-streams" class="button secondary wide">加载会话</button></div></div><div class="field"><label for="draw-stream">发送到</label><select id="draw-stream"><option value="">请先加载会话</option></select><p class="hint">发送到聊天时沿用该会话额度；仅在工作台查看不占聊天额度。</p></div></div></section>
+            <section class="studio-delivery"><div class="field"><label for="draw-delivery">结果处理</label><select id="draw-delivery"><option value="web">仅在工作台查看</option><option value="chat">同时发送到聊天</option></select></div><div id="delivery-fields" hidden><div class="field-row"><div class="field"><label for="chat-platform">聊天平台</label><input id="chat-platform" value="qq" maxlength="80"></div><div class="field stream-load"><button type="button" id="load-streams" class="button secondary wide">加载会话</button></div></div><div class="field"><label id="stream-caption" for="draw-stream">发送到</label><select id="draw-stream"><option value="">请先加载会话</option></select><p class="hint" id="stream-usage"></p></div></div></section>
             <div class="sticky-save studio-submit"><span class="hint">Ctrl / ⌘ + Enter</span><button type="submit" class="button" id="start-drawing">${icon("sparkles")}开始绘图</button></div>
           </form>`;
     for (const group of document.querySelectorAll("#draw-form details[id]")) {
@@ -5309,7 +5686,14 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         if (input.type === "checkbox") input.checked = value;
         else input.value = value;
     }
-    $("#delivery-fields").hidden = $("#draw-delivery").value !== "chat";
+    function updateStreamUsage() {
+      const deliver = $("#draw-delivery").value === "chat";
+      const history = mode === "edit_image" && $("#reference-chat").checked;
+      $("#delivery-fields").hidden = !deliver && !history;
+      $("#stream-caption").textContent = deliver ? (history ? "取材和发送会话" : "发送到") : "取材会话";
+      $("#stream-usage").textContent = deliver ? "使用该会话的绘图额度。" : "仅用于取材，不向聊天发送图片。";
+    }
+    updateStreamUsage();
     function changeMode(next) {
       if (mode === next) return;
       saveDraft();
@@ -5325,9 +5709,8 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       $(".mode-switch [aria-pressed=true]").focus({ preventScroll: true });
       U.motion.enter($("#draw-form"), 3);
     }
-    $("#draw-delivery").onchange = () => {
-      $("#delivery-fields").hidden = $("#draw-delivery").value !== "chat";
-    };
+    $("#draw-delivery").onchange = updateStreamUsage;
+    if (mode === "edit_image") $("#reference-chat").onchange = updateStreamUsage;
     $("#chat-platform").addEventListener("input", () => {
       $("#draw-stream").innerHTML = streamOptions($("#chat-platform").value.trim());
       U.selects.refresh($("#draw-form"));
@@ -5338,13 +5721,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       $("#reference-self").onchange = updateTags;
       updateTags();
     }
-    const describePreset = () => {
-      const selected = state.data.presets.find(item => item.name === $("#draw-style").value);
-      $("#studio-preset-description").textContent = selected?.description || "";
-      $("#studio-preset-description").hidden = !selected?.description;
-    };
-    $("#draw-style").onchange = describePreset;
-    describePreset();
+    const preview = U.bindReferencePreview(mode);
     $("#studio-presets").onclick = () => {
       state.librarySection = "style";
       U.navigate("library");
@@ -5366,8 +5743,12 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       });
     if (mode === "edit_image") {
       $("#source-button").onclick = () => $("#source-file").click();
-      $("#source-file").onchange = (event) =>
-        upload(Array.from(event.target.files));
+      $("#source-file").onchange = (event) => {
+        const files = Array.from(event.target.files);
+        event.target.value = "";
+        return upload(files);
+      };
+      showUploadProgress(uploadProgress);
       bindSources();
       const zone = $("#upload-zone");
       zone.ondragover = (event) => {
@@ -5388,6 +5769,13 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     U.bindSubmit($("#draw-form"), { shortcutOnly: true });
     $("#draw-form").onsubmit = (event) => {
       event.preventDefault();
+      const prompt = $("#draw-prompt");
+      if (!prompt.value.trim()) {
+        prompt.focus();
+        toast("请填写画面描述");
+        return;
+      }
+      if (mode === "edit_image" && uploadProgress) return;
       buttonAction($("#start-drawing"), async () => {
         if (!$("#draw-model").value)
           throw new Error("当前没有支持这种任务的模型，请调整平台配置");
@@ -5410,10 +5798,15 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         if (mode === "edit_image") {
           const self = $("#reference-self").value;
           const sources = [$("#reference-chat").checked ? "chat" : "", $("#reference-web").checked ? "web" : ""].filter(Boolean);
-          if (sources.includes("chat") && !stream) throw new Error("从聊天取材需要选择对应聊天会话，并明确将结果发送到该会话");
-          request.reference_options_json = JSON.stringify({ self_reference: self,
-            self_reference_tags: self === "off" ? [] : $("#reference-tags").value.split(/[,，]/).map(value => value.trim()).filter(Boolean),
-            user_request: request.prompt, material_sources: sources });
+          if (sources.includes("chat") && !stream) {
+            if (!$("#draw-stream").value) throw new Error("请选择取材会话");
+            request.reference_stream_id = $("#draw-stream").value;
+          }
+          const values = { self_reference: self,
+            self_reference_tags: self === "off" ? [] : preview.tagList($("#reference-tags").value),
+            material_sources: sources };
+          if (!(await preview.confirm(request, values))) return;
+          request.reference_options_json = JSON.stringify(values);
         }
         const signature = JSON.stringify(request);
         let entry = submissions.get(signature);
@@ -5438,6 +5831,11 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   let timer, listVersion = 0, queryFailed = false;
   const selected = new Set();
   let choosing = false, deleting = false, selectionVersion;
+  function fileSize(bytes) {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 ** 2) return (bytes / 1024).toFixed(1) + " KiB";
+    return (bytes / 1024 ** 2).toFixed(2) + " MiB";
+  }
   function stopSelection() {
     choosing = false;
     selected.clear();
@@ -5518,7 +5916,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       sync();
     };
     remove.onclick = () => buttonAction(remove, () => removeTasks([...selected]));
-    clear.innerHTML = icon("trash") + (filtered ? "清空筛选结果" : "清空已结束");
+    clear.innerHTML = icon("trash") + (filtered ? "清空筛选结果" : "清空已结束任务");
     clear.onclick = () => buttonAction(clear, () => removeTasks([...eligible], filtered ? "筛选结果中的已结束任务" : "全部已结束任务"));
     cards.forEach(card => {
       card.onclick = () => {
@@ -5557,10 +5955,22 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     const url = URL.createObjectURL(new Blob(parts, { type: info.mime }));
     const node = U.modal(
       "原图预览",
-      `<img class="detail-image" src="${e(url)}" alt="生成的原图"><p class="hint">${e(info.filename)} · ${(info.size / 1024 / 1024).toFixed(2)} MiB</p>`,
+      `<img class="detail-image" src="${e(url)}" alt="生成的原图"><p class="hint">${e(info.filename)} · ${e(fileSize(info.size))}</p>`,
       () => URL.revokeObjectURL(url),
     );
     node.scrollTop = 0;
+  }
+  function referenceSummary(input) {
+    if (!input || (!input.count && !input.preset && !input.optional_skipped)) return "";
+    const labels = { input: "提供的图片", preset: "预设图片", self: "自我图库", chat: "聊天记录", web: "网络搜索" };
+    const sources = Array.isArray(input.sources)
+      ? input.sources.filter(key => Object.hasOwn(labels, key)).map(key => labels[key])
+      : [];
+    const items = [];
+    if (input.preset) items.push(`绘图预设 · ${input.preset}`);
+    if (input.optional_skipped) items.push("未匹配到可选素材");
+    if (input.count) items.push(`参考图 ${input.count} 张${sources.length ? " · " + sources.join("、") : ""}`);
+    return `<div class="actions task-references">${items.map(text => `<span class="pill">${e(text)}</span>`).join("")}</div>`;
   }
   async function openTask(taskId, index = 0) {
     // 必须在首个 await 之前登记；关闭、导航或较新的任务请求都会使它失效。
@@ -5579,7 +5989,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     if (!current()) return;
     const node = U.modal(
       "绘图任务详情",
-      `<div class="toolbar"><div class="actions"><span class="pill ${e(data.status)}">${e(U.statusLabel(data.status, data.delivery_unconfirmed))}</span><span class="pill">${e(data.model)}</span></div><button id="detail-refresh" class="button secondary compact">${icon("refresh")}刷新</button></div><div id="detail-preview">${data.images.length ? '<div class="loading"><span class="spinner"></span>加载图片…</div>' : U.empty("暂无图片结果", data.status === "completed" ? "图片已清理或此历史任务未保存结果。新图片可在保留期内预览。" : data.message)}</div><div class="image-selector">${data.images.map((image, i) => `<button class="button ${i === index ? "" : "secondary"} compact" data-image-index="${i}">第 ${i + 1} 张</button>`).join("")}</div><div class="actions" style="margin-top:15px">${data.images.length ? `<button id="view-original" class="button secondary compact">${icon("eye")}查看原图</button>` : ""}${["pending", "running"].includes(data.status) ? '<button id="cancel-task" class="button danger compact">取消任务</button>' : data.persistence_pending ? "" : `<button id="delete-task" class="button secondary compact remove-action">${icon("trash")}删除任务</button>`}<button id="task-log" class="button ghost compact">查看任务日志</button></div><p class="hint" style="margin-top:20px">${e(data.message)}<br>任务 ${e(taskId)} · ${e(U.date(data.created_at))}</p>${data.prompt ? `<details style="margin-top:15px"><summary class="muted">本次提示词</summary><p class="hint" style="white-space:pre-wrap">${e(data.prompt)}</p></details>` : ""}`,
+      `<div class="toolbar"><div class="actions"><span class="pill ${e(data.status)}">${e(U.statusLabel(data.status, data.delivery_unconfirmed))}</span><span class="pill">${e(data.model)}</span></div><button id="detail-refresh" class="button secondary compact">${icon("refresh")}刷新</button></div>${referenceSummary(data.prepared_references)}<div id="detail-preview">${data.images.length ? '<div class="loading"><span class="spinner"></span>加载图片…</div>' : U.empty("暂无图片结果", data.cache_warning || (data.status === "completed" && data.result_count ? "图片已清理或此历史任务未保存结果。" : data.message))}</div><div class="image-selector">${data.images.map((image, i) => `<button class="button ${i === index ? "" : "secondary"} compact" data-image-index="${i}">第 ${i + 1} 张</button>`).join("")}</div><div class="actions" style="margin-top:15px">${data.images.length ? `<button id="view-original" class="button secondary compact">${icon("eye")}查看原图</button>` : ""}${["pending", "running"].includes(data.status) ? '<button id="cancel-task" class="button danger compact">取消任务</button>' : data.persistence_pending ? "" : `<button id="delete-task" class="button secondary compact remove-action">${icon("trash")}删除任务</button>`}<button id="task-log" class="button ghost compact">查看任务日志</button></div><p class="hint" style="margin-top:20px">${e(data.message)}<br>任务 ${e(taskId)} · ${e(U.date(data.created_at))}</p>${data.prompt ? `<details style="margin-top:15px"><summary class="muted">本次提示词</summary><p class="hint" style="white-space:pre-wrap">${e(data.prompt)}</p></details>` : ""}`,
     );
     const modalVersion = state.modalVersion;
     $("#detail-refresh", node).onclick = () =>
@@ -5599,26 +6009,130 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     if ($("#cancel-task", node))
       $("#cancel-task", node).onclick = (event) =>
         buttonAction(event.currentTarget, async () => {
-          await call("action", "cancel", { task_id: taskId });
-          toast("已取消任务");
+          const result = await call("action", "cancel", { task_id: taskId });
+          toast(result.cancelled ? "已取消任务" : result.message || "已请求取消，正在等待任务停止");
           if (modalVersion === state.modalVersion && $("#modal").open)
             await openTask(taskId, index);
         });
     if (data.images.length) {
-      const image = await call("query", "image", { task_id: taskId, index });
+      $("#view-original", node).onclick = (event) =>
+        buttonAction(event.currentTarget, () =>
+          original(taskId, index, event.currentTarget),
+        );
+      let image;
+      try {
+        image = await call("query", "image", { task_id: taskId, index });
+      } catch (error) {
+        if (modalVersion === state.modalVersion && $("#modal").open && $("#detail-preview", node))
+          $("#detail-preview", node).innerHTML = U.empty("无法显示预览", error.message);
+        return;
+      }
       if (
         modalVersion !== state.modalVersion ||
         !$("#modal").open ||
         !$("#detail-preview", node)
       )
         return;
+      const originalInfo = image.original || image;
       $("#detail-preview", node).innerHTML =
-        `<img class="detail-image" src="${e(image.data_url)}" alt="任务生成图片 ${index + 1}"><p class="hint">${image.width} × ${image.height} · ${(image.size / 1024 / 1024).toFixed(2)} MiB</p>`;
-      $("#view-original", node).onclick = (event) =>
-        buttonAction(event.currentTarget, () =>
-          original(taskId, index, event.currentTarget),
-        );
+        `<img class="detail-image" src="${e(image.data_url)}" alt="任务生成图片 ${index + 1}"><p class="hint">${e(originalInfo.width)} × ${e(originalInfo.height)} · ${e(fileSize(originalInfo.size))}</p>`;
     }
+  }
+  const displayedLists = new WeakMap();
+  let deletableCount = 0;
+  function mountTasks() {
+    const labels = ["全部任务", "进行中", "已完成", "失败、取消等"];
+    queryFailed = false;
+    deletableCount = 0;
+    $("#workspace-content").innerHTML = `
+      <div class="stat-row">${labels.map((label, index) =>
+        `<div class="stat"><div class="stat-label">${label}</div><div class="stat-value" id="task-count-${index}">—</div></div>`
+      ).join("")}</div>
+      <form id="task-search" class="toolbar"><div class="actions"><select id="task-status" class="search-input" aria-label="筛选任务状态">${[
+        ["", "全部状态"],
+        ["pending", "等待执行"],
+        ["running", "正在绘图"],
+        ["completed", "已完成"],
+        ["failed", "失败"],
+        ["rejected", "审核未通过"],
+        ["cancelled", "已取消"],
+        ["unconfirmed", "生成状态未确认"],
+      ]
+        .map(
+          ([value, label]) =>
+            `<option value="${value}" ${value === state.taskStatus ? "selected" : ""}>${label}</option>`,
+        )
+        .join(
+          "",
+        )}</select><input id="task-search-text" class="search-input" value="${e(state.taskSearch)}" placeholder="搜索模型、任务 ID 或失败原因" aria-label="搜索任务"><button type="submit" class="button secondary">搜索</button></div>
+        <div class="task-tools">
+          <button type="button" class="button secondary" id="task-manage" disabled>${icon("select")}多选</button>
+          <button type="button" class="button ghost remove-action" id="task-clear" disabled>${icon("trash")}清空已结束任务</button>
+        </div>
+      </form>
+      <div class="task-selection" id="task-selection" hidden>
+        <span id="task-selected-count" aria-live="polite"></span>
+        <button type="button" class="button ghost compact" id="task-all">全选本页</button>
+        <button type="button" class="button danger compact" id="task-remove">${icon("trash")}删除所选</button>
+      </div>
+      <div id="task-results">
+        <div class="card-grid task-skeleton" role="status" aria-label="正在加载绘图任务">
+          ${'<div class="panel" aria-hidden="true"><span></span><span></span></div>'.repeat(3)}
+        </div>
+      </div>`;
+    U.bindSubmit($("#task-search"));
+    $("#task-search-text").value = state.taskSearchDraft ?? state.taskSearch;
+    $("#task-search-text").oninput = (event) => {
+      state.taskSearchDraft = event.currentTarget.value;
+      $("#task-clear").disabled = !deletableCount || state.taskSearchDraft !== state.taskSearch;
+    };
+    $("#task-search").onsubmit = (event) => {
+      event.preventDefault();
+      stopSelection();
+      state.taskSearch = $("#task-search-text").value;
+      state.taskStatus = $("#task-status").value;
+      state.taskPage = 1;
+      renderTasks().catch(U.error);
+    };
+    $("#task-status").onchange = () => U.submitForm($("#task-search"));
+  }
+  function showTaskList(result, polling) {
+    const active = result.counts.pending + result.counts.running;
+    const counts = [Object.values(result.counts).reduce((a, b) => a + b, 0), active,
+      result.counts.completed, result.counts.failed + result.counts.rejected + (result.counts.cancelled || 0) + (result.counts.unconfirmed || 0)];
+    counts.forEach((count, index) => {
+      const node = $(`#task-count-${index}`);
+      if (node.textContent !== String(count)) node.textContent = String(count);
+    });
+    $("#active-count").hidden = !active;
+    $("#active-count").textContent = active;
+    const html = `${result.items.length ? `<div class="card-grid task-grid">${result.items.map((item) => `<button class="panel task-card" data-task="${e(item.task_id)}" aria-label="查看 ${e(item.model)} 任务详情" aria-describedby="task-brief-${e(item.task_id)}"><span class="task-check" aria-hidden="true">${icon("check")}</span>${item.thumbnail ? `<img class="task-art" src="${e(item.thumbnail)}" alt="绘图任务缩略图">` : `<span class="task-no-image" aria-hidden="true">${icon(["pending", "running"].includes(item.status) ? "clock" : "images")}<span>${e(U.statusLabel(item.status, item.delivery_unconfirmed))}</span></span>`}<span class="task-body" id="task-brief-${e(item.task_id)}"><span class="pill ${e(item.status)}">${e(U.statusLabel(item.status, item.delivery_unconfirmed))}</span><strong class="task-model">${e(item.model)}</strong><span class="task-message">${e(item.cache_warning || item.message)}</span><span class="task-bottom"><span>${{ webui: "网页创作", plugin: "插件联动", chat: "聊天绘图" }[item.origin] || "绘图任务"} · ${item.image_count} 张</span><span>${e(U.date(item.created_at))}</span></span></span></button>`).join("")}</div>` : U.empty("这里还没有任务", "开始一幅新的作品，或者调整搜索和筛选条件。")}<div class="actions pagination"><button id="previous-page" class="button secondary compact" ${state.taskPage <= 1 ? "disabled" : ""}>上一页</button><span class="muted">${state.taskPage} / ${Math.max(1, Math.ceil(result.total / result.page_size))}</span><button id="next-page" class="button secondary compact" ${state.taskPage * result.page_size >= result.total ? "disabled" : ""}>下一页</button></div>`;
+    const results = $("#task-results");
+    results.inert = false;
+    results.removeAttribute("aria-busy");
+    const previous = displayedLists.get(results);
+    const changed = previous?.html !== html;
+    if (changed) {
+      const focused = document.activeElement?.dataset.task;
+      results.innerHTML = html;
+      if (polling && focused) {
+        [...results.querySelectorAll("[data-task]")].find(card => card.dataset.task === focused)?.focus({ preventScroll: true });
+      }
+      if (!polling && result.items.length) U.motion.enter(results, 4);
+    }
+    const ids = JSON.stringify(result.deletable_ids);
+    if (polling && !changed && previous.ids === ids) return;
+    displayedLists.set(results, { html, ids });
+    deletableCount = result.deletable_ids.length;
+    manageTasks(result);
+    $("#previous-page").onclick = () => {
+      state.taskPage--;
+      renderTasks().catch(U.error);
+    };
+    $("#next-page").onclick = () => {
+      state.taskPage++;
+      renderTasks().catch(U.error);
+    };
   }
   function editingFilters() {
     return $("#task-search")?.contains(document.activeElement);
@@ -5644,15 +6158,31 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         renderTasks(true).catch(U.error);
       }, 5000);
     };
+    if (!polling) {
+      deletableCount = 0;
+      $("#task-manage").disabled = $("#task-clear").disabled = true;
+      $("#task-selection").hidden = true;
+      $("#task-results").inert = true;
+      $("#task-results").setAttribute("aria-busy", "true");
+    }
     let result;
     try {
       result = await call("query", "tasks", {
         page: state.taskPage,
         status: state.taskStatus,
         search: state.taskSearch,
-      });
+      }, null, { current });
     } catch (error) {
       if (!current()) return;
+      if (!polling) {
+        const results = $("#task-results");
+        displayedLists.delete(results);
+        results.inert = false;
+        results.removeAttribute("aria-busy");
+        results.innerHTML = U.empty("暂时无法读取任务", "请稍后重试。", '<button class="button secondary" id="task-retry">重试</button>');
+        $("#task-retry").onclick = () => renderTasks().catch(U.error);
+        stopSelection();
+      }
       if (!queryFailed) U.error(error);
       queryFailed = true;
       schedule();
@@ -5669,63 +6199,13 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       state.taskPage = lastPage;
       return renderTasks();
     }
-    const active = result.counts.pending + result.counts.running;
-    $("#active-count").hidden = !active;
-    $("#active-count").textContent = active;
-    $("#workspace-content").innerHTML =
-      `<div class="stat-row"><div class="stat"><div class="stat-label">全部任务</div><div class="stat-value">${Object.values(result.counts).reduce((a, b) => a + b, 0)}</div></div><div class="stat"><div class="stat-label">进行中</div><div class="stat-value">${active}</div></div><div class="stat"><div class="stat-label">已完成</div><div class="stat-value">${result.counts.completed}</div></div><div class="stat"><div class="stat-label">失败 / 未通过</div><div class="stat-value">${result.counts.failed + result.counts.rejected}</div></div></div><form id="task-search" class="toolbar"><div class="actions"><select id="task-status" class="search-input" aria-label="筛选任务状态">${[
-        ["", "全部状态"],
-        ["pending", "等待执行"],
-        ["running", "正在绘图"],
-        ["completed", "已完成"],
-        ["failed", "失败"],
-        ["rejected", "审核未通过"],
-      ]
-        .map(
-          ([value, label]) =>
-            `<option value="${value}" ${value === state.taskStatus ? "selected" : ""}>${label}</option>`,
-        )
-        .join(
-          "",
-        )}</select><input id="task-search-text" class="search-input" value="${e(state.taskSearch)}" placeholder="搜索模型、任务 ID 或失败原因" aria-label="搜索任务"><button type="submit" class="button secondary">搜索</button></div>
-        <div class="task-tools">
-          <button type="button" class="button secondary" id="task-manage">多选</button>
-          <button type="button" class="button ghost remove-action" id="task-clear">清空已结束</button>
-        </div>
-      </form>
-      <div class="task-selection" id="task-selection" hidden>
-        <span id="task-selected-count" aria-live="polite"></span>
-        <button type="button" class="button ghost compact" id="task-all">全选本页</button>
-        <button type="button" class="button danger compact" id="task-remove">${icon("trash")}删除所选</button>
-      </div>
-      ${result.items.length ? `<div class="card-grid">${result.items.map((item) => `<button class="panel task-card" data-task="${e(item.task_id)}" aria-label="查看 ${e(item.model)} 任务详情"><span class="task-check" aria-hidden="true">${icon("check")}</span>${item.thumbnail ? `<img class="task-art" src="${e(item.thumbnail)}" alt="绘图任务缩略图">` : `<div class="task-no-image">${icon(["pending", "running"].includes(item.status) ? "clock" : "images")}<span>${e(U.statusLabel(item.status, item.delivery_unconfirmed))}</span></div>`}<div class="task-body"><span class="pill ${e(item.status)}">${e(U.statusLabel(item.status, item.delivery_unconfirmed))}</span><h3>${e(item.model)}</h3><p class="task-message">${e(item.message)}</p><div class="task-bottom"><span>${{ webui: "网页创作", plugin: "插件联动", chat: "聊天绘图" }[item.origin] || "绘图任务"} · ${item.image_count} 张</span><span>${e(U.date(item.created_at))}</span></div></div></button>`).join("")}</div>` : U.empty("这里还没有任务", "开始一幅新的作品，或者调整搜索和筛选条件。")}<div class="actions pagination"><button id="previous-page" class="button secondary compact" ${state.taskPage <= 1 ? "disabled" : ""}>上一页</button><span class="muted">${state.taskPage} / ${Math.max(1, Math.ceil(result.total / result.page_size))}</span><button id="next-page" class="button secondary compact" ${state.taskPage * result.page_size >= result.total ? "disabled" : ""}>下一页</button></div>`;
-    manageTasks(result);
-    U.bindSubmit($("#task-search"));
-    $("#task-search-text").value = state.taskSearchDraft ?? state.taskSearch;
-    $("#task-search-text").oninput = (event) => {
-      state.taskSearchDraft = event.currentTarget.value;
-      $("#task-clear").disabled = !result.deletable_ids.length || state.taskSearchDraft !== state.taskSearch;
-    };
-    $("#task-search").onsubmit = (event) => {
-      event.preventDefault();
-      stopSelection();
-      state.taskSearch = $("#task-search-text").value;
-      state.taskStatus = $("#task-status").value;
-      state.taskPage = 1;
-      renderTasks().catch(U.error);
-    };
-    $("#task-status").onchange = () => U.submitForm($("#task-search"));
-    $("#previous-page").onclick = () => {
-      state.taskPage--;
-      renderTasks().catch(U.error);
-    };
-    $("#next-page").onclick = () => {
-      state.taskPage++;
-      renderTasks().catch(U.error);
-    };
-    if (active) schedule();
+    showTaskList(result, polling);
+    if (result.counts.pending + result.counts.running) schedule();
   }
-  U.views.tasks = renderTasks;
+  U.views.tasks = () => {
+    if (state.renderedView !== "tasks" || !$("#task-search")) mountTasks();
+    return renderTasks();
+  };
   U.openTask = openTask;
 })();
 
@@ -5761,6 +6241,11 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       html += group("聊天回传", key => ["command_reply_mode", "sync_generated_images_to_history", "failure_reason_enabled"].includes(key));
       html += group("插件联动", key => key === "integration_api_enabled");
       html += group("高级设置", key => /unsupported_models$/.test(key) || key === "skip_image_url_ip_check", true);
+    } else if (name === "materials") {
+      html += group("聊天记录", key => ["allow_chat_material_search", "chat_material_search_limit"].includes(key));
+      html += group("网络搜索", key => ["allow_web_material_search", "web_search_provider", "deepseek_api_key"].includes(key));
+      html += group("图片识别", key => ["material_model", "allow_material_multi_reference"].includes(key));
+      html += group("等待时间和重试", key => key.startsWith("material_"), true);
     } else if (name === "review") {
       html += '<button type="button" class="button ghost compact prompt-setting-link" data-prompt-settings>编辑审核模板 ' + icon("arrow") + '</button>';
       html += group("提示词审核", key => key.startsWith("prompt_review_"));
@@ -5784,13 +6269,11 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
 
   function referenceFields(fields, values) {
     const pick = keys => Object.fromEntries(Object.entries(fields).filter(([key]) => keys.includes(key)));
-    return `<section class="settings-card"><div class="settings-card-heading"><h3>绘图识别</h3></div>${U.forms.html(pick(["self_keywords", "self_reference_enabled", "self_names"]), values)}</section>
+    return `<section class="settings-card"><div class="settings-card-heading"><h3>绘图提醒</h3></div>${U.forms.html(pick(["self_keywords"]), values)}</section>
+      <section class="settings-card"><div class="settings-card-heading"><h3>机器人形象</h3></div>${U.forms.html(pick(["self_reference_enabled", "self_names"]), values)}</section>
       <button type="button" class="button ghost compact prompt-setting-link" data-prompt-settings>编辑自我参考提示词 ${icon("arrow")}</button>
       <section class="settings-card reference-library-card"><div data-self-gallery></div></section>
       <details class="settings-card settings-disclosure"><summary><span>固定参考组合</span><span class="disclosure-note">可选 ${icon("chevron")}</span></summary><div class="settings-card-body">${U.forms.html(pick(["self_reference_ids", "multi_reference_confirmed"]), values)}</div></details>`;
-  }
-  function materialFields(fields, values) {
-    return `<section class="settings-card">${U.forms.html(fields, values)}</section>`;
   }
   async function showSettings(view) {
     const keys = view === "library" ? ["style", "references", "materials"] : ["general", "review", "prompts", "access"];
@@ -5802,8 +6285,23 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     let clearSearchKey = () => false;
     const save = $("#save-settings");
     const navigation = (keys, caption) => `<span class="settings-nav-caption" aria-hidden="true">${caption}</span>${keys.map(name => `<button id="settings-tab-${name}" class="settings-tab" data-section="${name}" role="tab" aria-controls="settings-panel-${name}">${icon(sectionIcons[name])}<span>${e(sections[name])}</span>${icon("chevron")}</button>`).join("")}`;
-    const previewNote = view === "library" ? `<p class="hint feature-preview-note" role="note">${icon("info")}<span>预设参考功能处于测试阶段，如遇问题可通过 <a href="https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/new" target="_blank" rel="noopener noreferrer">GitHub Issue</a> 反馈。</span></p>` : "";
+    const previewNote = view === "library" ? `<p class="hint feature-preview-note" role="note">${icon("info")}<span>预设参考正在测试，欢迎通过 <a id="feedback-link" href="https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues/new" target="_blank" rel="noopener noreferrer" aria-expanded="false" aria-controls="feedback-address">GitHub Issue</a> 反馈。<input id="feedback-address" aria-label="复制反馈地址" readonly hidden></span></p>` : "";
     $("#workspace-content").innerHTML = `${previewNote}<div class="settings-layout"><nav class="settings-tabs" role="tablist" aria-label="配置分类">${navigation(keys, view === "library" ? "创作资源" : "运行管理")}</nav><section class="settings-workspace"><div class="settings-page-heading"><h2 id="settings-heading"></h2><button type="button" id="reset-settings" class="button secondary compact">${icon("reset")}恢复本类默认</button></div><form id="settings-form"></form></section></div>`;
+    if (view === "library") {
+      const link = $("#feedback-link"), address = $("#feedback-address");
+      // 扩展页禁止弹出新窗口，保留链接右键菜单，并提供可直接复制的地址。
+      link.onclick = event => {
+        event.preventDefault();
+        address.hidden = !address.hidden;
+        link.setAttribute("aria-expanded", String(!address.hidden));
+        if (!address.hidden) {
+          address.value = link.href;
+          address.focus();
+          address.select();
+        }
+      };
+      address.onclick = () => address.select();
+    }
     const form = $("#settings-form");
     let requiresRefresh = false;
     function renderSection(name, values) {
@@ -5828,7 +6326,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         panel.innerHTML = referenceFields(fields, values);
       } else if (name === "materials") {
         values = values.references;
-        panel.innerHTML = materialFields(fields, values);
+        panel.innerHTML = fieldGroups(name, fields, values);
       } else {
         if (name === "prompts") values = {
           ...values.tool_prompts, self_reference_prompt: values.references.self_reference_prompt,
@@ -5908,7 +6406,9 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     };
     form.addEventListener("input", updateNotice);
     form.addEventListener("click", updateNotice);
+    const uploading = () => form.querySelector('[data-upload][aria-busy="true"]');
     $("#reset-settings").onclick = () => {
+      if (uploading()) return toast("图片正在上传，请稍候");
       renderSection(selected, structuredClone(state.data.defaults[sourceSection(selected)]));
       state.dirty = true;
       updateNotice();
@@ -5953,6 +6453,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
     form.onsubmit = (event) => {
       event.preventDefault();
       if (form.inert || requiresRefresh || save.disabled) return;
+      if (uploading()) return toast("图片正在上传，请稍候");
       buttonAction(save, async () => {
         const all = readSettings();
         if (view === "library" && !(await U.referenceUI.confirmSettings(all, baseline))) {
@@ -5980,7 +6481,19 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
           let refreshError = null;
           try {
             await U.bootstrap();
-            if (form.isConnected && state.view === view) await U.render();
+            if (form.isConnected && state.view === view) {
+              const expanded = new Set([...document.querySelectorAll("#settings-form .settings-disclosure[open]")]
+                .map(group => group.closest("[data-settings-panel]").id + group.querySelector("summary").textContent));
+              const scroll = document.scrollingElement?.scrollTop;
+              await U.render();
+              if (state.view === view) {
+                for (const group of document.querySelectorAll("#settings-form .settings-disclosure")) {
+                  const key = group.closest("[data-settings-panel]").id + group.querySelector("summary").textContent;
+                  if (expanded.has(key)) group.open = true;
+                }
+                if (scroll !== undefined) document.scrollingElement.scrollTop = scroll;
+              }
+            }
           } catch (error) {
             refreshError = error;
             requiresRefresh = true;
@@ -6061,7 +6574,7 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
               level: request.level,
               limit: 120,
               cursor: resetCursor ? "" : cursor,
-            });
+            }, null, { current: () => current() && request.version === requestVersion });
             if (!current() || request.version !== requestVersion) continue;
             const output = $("#log-output");
             if (!result.unchanged) {
@@ -6107,8 +6620,16 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
       clearTimeout(debounce);
       load(true).catch(U.error);
     };
-    await load();
-    schedule();
+    try {
+      await load();
+    } catch (error) {
+      if (current()) {
+        $("#log-output").textContent = "暂时无法读取日志，请稍后重试。";
+        U.error(error);
+      }
+    } finally {
+      if (current()) schedule();
+    }
   };
 })();
 
@@ -6116,11 +6637,14 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
   "use strict";
   const U = window.DrawpicUI;
   async function start() {
+    const refresh = U.$("#refresh");
+    refresh.disabled = true;
     try {
-      await U.bootstrap();
       const view = window.location.hash.slice(1);
       if (Object.hasOwn(U.views, view)) U.state.view = view;
       else if (view) U.replaceViewHash(U.state.view);
+      U.updatePageHeader();
+      await U.bootstrap();
       await U.render();
     } catch (error) {
       const node = U.$("#load-error");
@@ -6131,6 +6655,8 @@ dialog[open]::backdrop { animation: backdrop-enter 180ms ease-out; }
         "请确认从 MaiBot 插件扩展页打开，插件已加载，再点击刷新。",
       );
       U.$("#connection").textContent = "连接未完成";
+    } finally {
+      refresh.disabled = false;
     }
   }
   start();

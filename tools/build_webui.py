@@ -25,6 +25,7 @@ def build() -> Path:
         "platform-models",
         "platform-comfyui",
         "platforms",
+        "studio-references",
         "studio",
         "tasks",
         "settings",

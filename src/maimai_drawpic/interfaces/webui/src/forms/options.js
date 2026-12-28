@@ -10,6 +10,8 @@
     low: "低",
     medium: "中",
     high: "高",
+    xhigh: "超高",
+    max: "最高",
     standard: "标准",
     hd: "高清",
     fast: "速度优先",
@@ -49,7 +51,7 @@
       style_type: ["", "漫画", "元气", "中世纪", "水彩"],
     },
     openai: {
-      quality: ["", "auto", "low", "medium", "high", "standard", "hd"],
+      quality: ["", "auto", "low", "medium", "high", "xhigh", "max", "standard", "hd"],
       response_format: ["", "b64_json", "url"],
       output_format: ["", "png", "jpeg", "webp"],
       background: ["", "auto", "transparent", "opaque"],
@@ -68,6 +70,10 @@
         "9:16",
         "16:9",
         "21:9",
+        "1:4",
+        "4:1",
+        "1:8",
+        "8:1",
       ],
       image_size: ["", "512", "1K", "2K", "4K"],
     },
@@ -75,7 +81,7 @@
     volcengine: {
       output_format: ["", "png", "jpeg"],
       optimize_prompt_mode: ["", "standard", "fast"],
-      background: ["", "opaque", "transparent"],
+      background: ["", "auto", "opaque", "transparent"],
     },
     novelai: {
       sampler: ["k_euler_ancestral", "k_euler", "k_dpmpp_2m", "ddim"],
@@ -95,7 +101,7 @@
     zhipu: ["1280x1280", "1024x1024", "768x1344", "1344x768"],
     aliyun: ["2048*2048", "1328*1328", "1024*1024", "1024*1536", "1536*1024"],
     volcengine: ["1K", "1.5K", "2K", "4K", "1024x1024", "2048x2048"],
-    siliconflow: ["1024x1024", "768x1024", "1024x768", "512x512"],
+    siliconflow: ["1024x1024", "2048x2048", "768x1024", "1024x768", "512x512"],
     novelai: ["832x1216", "1216x832", "1024x1024", "768x1024", "1024x768"],
   };
   function label(value) {

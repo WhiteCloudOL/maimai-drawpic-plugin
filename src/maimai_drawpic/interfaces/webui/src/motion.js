@@ -17,9 +17,16 @@
     effects.get(element)?.cancel();
     if (reduced()) return;
     effects.set(element, element.animate([
-      { opacity: .55, transform: `translateY(${distance}px)` },
+      { opacity: .82, transform: `translateY(${distance}px)` },
       { opacity: 1, transform: "translateY(0)" },
-    ], { duration: 220, easing }));
+    ], { duration: 200, easing }));
+  }
+  // 原生 close 立即释放焦点。只延后移除退场中的节点，重新打开后不再清理。
+  function retire(dialog, cleanup = () => dialog.remove()) {
+    const done = () => { if (!dialog.open) cleanup(); };
+    const exit = dialog.getAnimations().find(animation => animation.transitionProperty === "opacity");
+    if (exit) exit.finished.then(done, done);
+    else done();
   }
   function loading(element, pending) {
     element.toggleAttribute("data-page-loading", pending);
@@ -53,5 +60,5 @@
       { transform: fromTransform }, { transform: controller.indicator.style.transform },
     ], { duration: 320, easing });
   }
-  U.motion = { enter, loading, segmented, reveal };
+  U.motion = { enter, loading, segmented, reveal, retire };
 })();

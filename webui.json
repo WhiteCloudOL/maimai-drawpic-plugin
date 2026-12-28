@@ -16,6 +16,17 @@
       "layout": "viewport",
       "entry": "src/maimai_drawpic/interfaces/webui/index.html",
       "queries": {
+        "reference_preview": {
+          "api": "workspace_reference_preview",
+          "version": "1",
+          "parameters": {
+            "request_json": {
+              "type": "string",
+              "required": true,
+              "max_length": 61440
+            }
+          }
+        },
         "provider_models": {
           "api": "workspace_provider_models",
           "version": "1",
