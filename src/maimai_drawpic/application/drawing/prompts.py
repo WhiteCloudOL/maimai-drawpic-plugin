@@ -1,11 +1,27 @@
-from typing import Optional
+from typing import Dict, Optional, Tuple, TYPE_CHECKING
+import asyncio
 import re
 import unicodedata
 
-from ..llm import generate_with_deadline, resolve_llm_route
+from ..llm import generate_with_deadline, llm_output_issue, resolve_llm_route
 from ...domain.errors import ProviderRequestError
 from ...domain.styles import deduplicate_negative_prompt
 from ...infrastructure.http import sanitize_provider_text
+
+if TYPE_CHECKING:
+    from .service import DrawService
+
+
+RewriteCache = Dict[Tuple[str, str, str, str, str, int, int], str]
+_REFUSAL = re.compile(
+    r"^(?:(?:(?:i(?:['’]m| am) )?sorry[,!. ]+)?i (?:can(?:not|['’]t)|am unable to|won['’]t) "
+    r"(?:help|assist|comply|fulfill|generate|provide|translate|rewrite)\b"
+    r"|(?:很?抱歉|对不起)[,. ]*我?(?:无法|不能)(?:帮助|协助|完成|满足|生成|提供|翻译|改写))", re.I,
+)
+_ERROR_OUTPUT = re.compile(
+    r"^(?:HTTP/[\d.]+\s+[45]\d\d\b|(?:error|request failed)\s*:|<!doctype\s+html|<html\b"
+    r'|\{\s*"(?:error|reasoning|tool_calls|choices|success|message)"\s*:)', re.I,
+)
 
 
 class PromptRewriteError(RuntimeError):
@@ -19,7 +35,7 @@ class PromptRewriteError(RuntimeError):
 class PromptReviewMixin:
     """PromptReviewMixin 的独立绘图职责。"""
 
-    async def review_prompt_or_raise(self, prompt: str, *, task_id: str = "") -> None:
+    async def review_prompt_or_raise(self: "DrawService", prompt: str, *, task_id: str = "") -> None:
         """在提交绘图请求前审核提示词。"""
 
         if not self.moderation_service.is_prompt_review_enabled():
@@ -41,7 +57,7 @@ class PromptReviewMixin:
             )
 
     async def rewrite_prompt_to_english_if_needed(
-        self,
+        self: "DrawService",
         prompt: str,
         provider_name: str,
         model: str,
@@ -76,11 +92,21 @@ class PromptReviewMixin:
             except Exception as exc:
                 detail = sanitize_provider_text(exc) or type(exc).__name__
                 raise PromptRewriteError("PROMPT_REWRITE_FAILED", f"英文提示词改写失败：{detail}") from exc
-            if response.get("success") is not True:
-                detail = sanitize_provider_text(response.get("error") or "模型调用失败")
+            issue = llm_output_issue(response, max_tokens=settings.prompt_rewrite_max_tokens)
+            if issue == "truncated":
+                raise PromptRewriteError("PROMPT_REWRITE_FAILED", "英文提示词改写结果可能被截断，请调高改写输出上限")
+            if issue == "refused":
+                raise PromptRewriteError("PROMPT_REWRITE_FAILED", "英文提示词改写模型拒绝了请求")
+            if issue:
+                error = response.get("error") if isinstance(response, dict) else None
+                detail = sanitize_provider_text(error or "模型未正常完成改写")
                 raise PromptRewriteError("PROMPT_REWRITE_FAILED", f"英文提示词改写失败：{detail}")
-            text = response.get("response") or response.get("content")
+            text = response.get("response")
             rewritten_prompt = self._normalize_rewritten_prompt(text if isinstance(text, str) else "")
+            if _REFUSAL.match(rewritten_prompt):
+                raise PromptRewriteError("PROMPT_REWRITE_FAILED", "英文提示词改写模型拒绝了请求")
+            if _ERROR_OUTPUT.match(rewritten_prompt):
+                raise PromptRewriteError("PROMPT_REWRITE_FAILED", "英文提示词改写模型返回了错误响应")
             validation_error = self._get_english_prompt_validation_error(rewritten_prompt)
             if not validation_error:
                 self.ctx.logger.debug(
@@ -94,14 +120,33 @@ class PromptReviewMixin:
 
         raise PromptRewriteError("PROMPT_REWRITE_FAILED", f"英文提示词改写失败：{validation_error or '改写结果为空'}")
 
+    async def _rewrite_for_attempt(
+        self: "DrawService", prompt: str, provider_name: str, model: str, *, cache: Optional[RewriteCache], slot: str,
+    ) -> str:
+        """同一任务重试时按实际模型、配置、原词及角色位置复用成功结果。"""
+        task = asyncio.current_task()
+        if task is not None and task.cancelling():
+            raise asyncio.CancelledError
+        if cache is None or not self.router.should_rewrite_prompt_to_english(provider_name, model):
+            return await self.rewrite_prompt_to_english_if_needed(prompt, provider_name, model)
+        settings = self.router.config.general
+        key = (
+            provider_name, model, slot, prompt, settings.prompt_rewrite_model,
+            settings.prompt_rewrite_max_tokens, settings.prompt_rewrite_timeout_seconds,
+        )
+        if key not in cache:
+            cache[key] = await self.rewrite_prompt_to_english_if_needed(prompt, provider_name, model)
+        return cache[key]
+
     async def _rewrite_negative_prompt(
-        self,
+        self: "DrawService",
         prompt: str,
         provider_name: str,
         model: str,
         *,
         task_id: str,
         role_index: Optional[int] = None,
+        cache: Optional[RewriteCache] = None,
     ) -> str:
         """全图与单个角色分别去重、改写，空角色占位不发起 LLM 调用。"""
 
@@ -115,12 +160,15 @@ class PromptReviewMixin:
         )
         try:
             return deduplicate_negative_prompt(
-                await self.rewrite_prompt_to_english_if_needed(normalized_prompt, provider_name, model)
+                await self._rewrite_for_attempt(
+                    normalized_prompt, provider_name, model, cache=cache,
+                    slot="negative" if role_index is None else f"character:{role_index}",
+                )
             )
         except Exception as exc:
             self.ctx.logger.error(
                 "反向提示词英文改写失败: task_id=%s provider=%s model=%s role_index=%s error_type=%s",
-                task_id, provider_name, model, role_index, type(exc).__name__, exc_info=True,
+                task_id, provider_name, model, role_index, type(exc).__name__,
             )
             role_description = "" if role_index is None else f"第 {role_index} 个角色"
             code = exc.code if isinstance(exc, PromptRewriteError) else "PROMPT_REWRITE_FAILED"
@@ -128,17 +176,17 @@ class PromptReviewMixin:
             raise PromptRewriteError(code, f"{role_description}反向提示词英文改写失败：{detail}") from exc
 
     @classmethod
-    def _normalize_rewritten_prompt(cls, prompt: str) -> str:
+    def _normalize_rewritten_prompt(cls: "type[DrawService]", prompt: str) -> str:
         """清理 LLM 可能包裹在结果外侧的格式符。"""
 
-        normalized_prompt = prompt.strip()
-        if normalized_prompt.startswith("```"):
-            lines = normalized_prompt.splitlines()
-            if lines:
-                lines = lines[1:]
-            if lines and lines[-1].strip() == "```":
-                lines = lines[:-1]
-            normalized_prompt = "\n".join(lines).strip()
+        normalized_prompt = prompt.strip().lstrip("\ufeff")
+        # 思考只能出现在开头。围栏和思考标签残缺时重新请求，不能把分析当成最终提示词。
+        if think := re.match(r"<(think|thinking|reasoning)>.*?</\1>\s*", normalized_prompt, re.I | re.S):
+            normalized_prompt = normalized_prompt[think.end():]
+        if fence := re.fullmatch(r"```(?:text|plaintext|prompt)?[ \t]*\r?\n(.*?)\r?\n[ \t]*```", normalized_prompt, re.I | re.S):
+            normalized_prompt = fence[1].strip()
+        if "```" in normalized_prompt or re.search(r"</?(?:think|thinking|reasoning)\b", normalized_prompt, re.I):
+            return ""
         if (
             len(normalized_prompt) >= 2
             and normalized_prompt[0] == normalized_prompt[-1]
@@ -153,11 +201,14 @@ class PromptReviewMixin:
         return normalized_prompt.strip(" \t\r\n,")
 
     @classmethod
-    def _get_english_prompt_validation_error(cls, prompt: str) -> str:
+    def _get_english_prompt_validation_error(cls: "type[DrawService]", prompt: str) -> str:
         """返回英文提示词校验错误，空字符串表示通过。"""
 
         if not prompt.strip():
             return "改写结果为空"
+
+        if re.search(r"[\x00-\x09\x0b-\x1f\x7f]", prompt):
+            return "改写结果含有控制字符"
 
         invalid_match = cls.NON_ENGLISH_PROMPT_PATTERN.search(prompt)
         if invalid_match is None:
@@ -167,7 +218,7 @@ class PromptReviewMixin:
         return f"改写结果仍包含非 ASCII 字符：{invalid_char!r}"
 
     async def filter_reviewed_images(
-        self,
+        self: "DrawService",
         prompt: str,
         image_bytes_list: list[bytes],
         *,

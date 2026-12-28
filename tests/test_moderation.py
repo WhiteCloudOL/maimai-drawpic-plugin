@@ -536,6 +536,11 @@ def test_generated_image_cannot_bypass_failed_review(make_plugin, monkeypatch, f
             await asyncio.gather(*tuple(service.background_tasks))
             task = await plugin.drawpic_task(result["task_id"])
             assert task["status"] == ("rejected" if failure == "reject" else "failed")
+            expected = "MODERATION_REJECTED" if failure == "reject" else (
+                "REVIEW_TIMEOUT" if failure in {"timeout", "late_pass"} else "REVIEW_FAILED"
+            )
+            assert task["error"]["code"] == expected
+            assert task["generation_completed"] and not task["results_readable"]
             assert generated.await_count == 1
             sent.assert_not_awaited()
         finally:
@@ -632,3 +637,18 @@ def test_prompt_rejection_never_starts_generation(make_plugin, monkeypatch) -> N
             await plugin.on_unload()
 
     asyncio.run(run())
+
+
+def test_oversized_image_or_text_never_bypasses_review_or_retries(monkeypatch) -> None:
+    config = DrawpicConfig()
+    config.general.image_review_enabled = True
+    llm = AsyncMock(return_value=PASS)
+    service = Moderation(config, review_context(llm))
+    raw = image_bytes()
+    limits = module("infrastructure.media.images")
+    monkeypatch.setattr(limits, "RPC_BODY_BYTES", 4 * ((len(raw) + 2) // 3) + 3)
+    assert limits.rpc_image_fits(raw, "猫")
+    with pytest.raises(ReviewError) as raised:
+        asyncio.run(service.review_image("猫", raw))
+    assert raised.value.code == "REVIEW_INPUT_TOO_LARGE" and not raised.value.retryable
+    llm.assert_not_awaited()

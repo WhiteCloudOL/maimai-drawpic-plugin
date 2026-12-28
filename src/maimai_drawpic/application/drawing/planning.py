@@ -1,40 +1,60 @@
-from typing import Any, Callable, Optional
+from typing import Any, Callable, List, Optional, TYPE_CHECKING
 import asyncio
 import inspect
 
+from ...infrastructure.concurrency import deadline_passed, run_owned_thread
 from ...infrastructure.media.collection import validate_result_images
+from ...infrastructure.providers.requests import submission_scope
+from ...domain.errors import ProviderResultError
 from ...domain.styles import StylePromptResolver
-from .admission import wait_for_admission
+from ..routing.types import UrlImageEditor
+from .prompts import RewriteCache
 from .types import ImageRequestAttempt
+
+if TYPE_CHECKING:
+    from .service import DrawService
 
 
 class RequestPlanningMixin:
     """RequestPlanningMixin 的独立绘图职责。"""
 
-    async def run_provider_call(self, call: Any, *args: Any) -> list[bytes]:
+    async def run_provider_call(
+        self: "DrawService", call: Any, *args: Any, timeout_seconds: Optional[int] = None,
+        validate_reference_usage: Optional[Callable[[], None]] = None,
+        reference_images: Optional[List[bytes]] = None,
+    ) -> List[bytes]:
         """执行图片请求，并按插件配置控制后台任务超时。"""
 
-        timeout_seconds = self.resolve_request_timeout_seconds()
-
-        if inspect.iscoroutinefunction(call):
-            image_bytes_list = await asyncio.wait_for(call(*args), timeout=timeout_seconds)
-        else:
-            # Cancelling the asyncio wrapper cannot stop an SDK thread. Keep this
-            # drawing task (and its quota/capacity) alive until the worker exits.
-            pending = asyncio.create_task(asyncio.to_thread(call, *args))
-            try:
-                image_bytes_list = await asyncio.wait_for(asyncio.shield(pending), timeout=timeout_seconds)
-            except (asyncio.CancelledError, TimeoutError):
-                try:
-                    await wait_for_admission(pending)
-                except Exception:
-                    pass  # Retrieve worker failure, but preserve cancellation/timeout.
-                raise
+        if timeout_seconds is None:
+            timeout_seconds = self.resolve_request_timeout_seconds()
+        deadline = asyncio.timeout(timeout_seconds)
+        with submission_scope(validate_reference_usage, timeout_seconds):
+            async with deadline:
+                if inspect.iscoroutinefunction(call):
+                    image_bytes_list = await call(*args)
+                else:
+                    # Cancelling the asyncio wrapper cannot stop an SDK thread. Keep this
+                    # drawing task (and its quota/capacity) alive until the worker exits.
+                    image_bytes_list = await run_owned_thread(call, *args)
+            current = asyncio.current_task()
+            if current is not None and current.cancelling():
+                raise asyncio.CancelledError
+            if deadline_passed(deadline):
+                raise TimeoutError
         # 解码大图会占用 CPU，必须在线程中校验，避免阻塞其他会话的任务。
-        return await asyncio.to_thread(validate_result_images, image_bytes_list)
+        def collect() -> List[bytes]:
+            # 原始批次先做总量校验。仅按完整字节排除源图回显及重复结果，不丢弃局部编辑。
+            images = validate_result_images(image_bytes_list)
+            sources = set(reference_images or ())
+            unique = list(dict.fromkeys(image for image in images if image not in sources))
+            if images and not unique:
+                raise ProviderResultError("图片平台只返回了原始参考图，未收到新的生成结果，未重新提交生成")
+            return unique
+
+        return await asyncio.to_thread(collect)
 
     def _build_image_request_attempt(
-        self,
+        self: "DrawService",
         *,
         model: str,
         task_type: str,
@@ -50,9 +70,7 @@ class RequestPlanningMixin:
             raise ValueError(f"指定模型不可用：{model}")
 
         effective_model = model
-        if provider_name == "volcengine":
-            effective_model = self.router.resolve_volcengine_model_for_task(model, task_type)
-        elif provider_name == "novelai":
+        if provider_name == "novelai":
             novelai_mode = self.router.resolve_novelai_mode_for_model(model, novelai_mode)
             effective_model = self.router.resolve_novelai_model_for_mode(model, novelai_mode)
             provider_name = self.router.get_model_provider(effective_model)
@@ -109,7 +127,7 @@ class RequestPlanningMixin:
         )
 
     def _build_fallback_image_request_attempt(
-        self,
+        self: "DrawService",
         *,
         primary_model: str,
         primary_effective_model: str,
@@ -156,7 +174,7 @@ class RequestPlanningMixin:
         return fallback_attempt
 
     async def _run_image_request_attempt(
-        self,
+        self: "DrawService",
         *,
         attempt: ImageRequestAttempt,
         prompt: str,
@@ -168,6 +186,7 @@ class RequestPlanningMixin:
         request_negative_prompt: str = "",
         style_negative_prompt_template: str = "",
         validate_reference_usage: Optional[Callable[[], None]] = None,
+        rewrite_cache: Optional[RewriteCache] = None,
     ) -> list[bytes]:
         """执行单次图片请求尝试。"""
 
@@ -198,19 +217,22 @@ class RequestPlanningMixin:
             len(characters),
             "none" if not provider_negative_prompt and not characters else "separate" if supports_negative_prompt else "merged",
         )
-        provider_prompt = await self.rewrite_prompt_to_english_if_needed(
-            provider_prompt,
-            provider_name,
-            attempt.model,
+        provider_prompt = await self._rewrite_for_attempt(
+            provider_prompt, provider_name, attempt.model, cache=rewrite_cache, slot="positive",
         )
+        if validate_reference_usage is not None:
+            validate_reference_usage()
         provider_negative_prompt = await self._rewrite_negative_prompt(
-            provider_negative_prompt, provider_name, attempt.model, task_id=task_id,
+            provider_negative_prompt, provider_name, attempt.model, task_id=task_id, cache=rewrite_cache,
         )
         for index, character in enumerate(characters, start=1):
             # 角色列表的位置与坐标共同表达归属，不能过滤空项或在角色之间合并词条。
             if "char_caption" in character:
+                if validate_reference_usage is not None:
+                    validate_reference_usage()
                 character["char_caption"] = await self._rewrite_negative_prompt(
                     character["char_caption"], provider_name, attempt.model, task_id=task_id, role_index=index,
+                    cache=rewrite_cache,
                 )
         if v4_negative_prompt is not None:
             v4_negative_prompt["caption"]["base_caption"] = provider_negative_prompt
@@ -235,6 +257,7 @@ class RequestPlanningMixin:
             novelai_mode=attempt.novelai_mode,
             novelai_artist_tags=attempt.novelai_artist_tags,
         )
+        timeout_seconds = self.router.resolve_model_request_timeout_seconds(attempt.model)
 
         if task_type == "edit_image":
             self.ctx.logger.debug(
@@ -250,6 +273,8 @@ class RequestPlanningMixin:
                 len(provider_prompt),
             )
             if provider_name == "aliyun":
+                if not isinstance(image_platform, UrlImageEditor):
+                    raise ValueError("阿里云平台缺少参考图片接口")
                 return await self.run_provider_call(
                     image_platform.edit_images_with_urls,
                     provider_prompt,
@@ -257,6 +282,8 @@ class RequestPlanningMixin:
                     source_image_bytes_list,
                     source_image_urls,
                     1,
+                    timeout_seconds=timeout_seconds, validate_reference_usage=validate_reference_usage,
+                    reference_images=source_image_bytes_list,
                 )
             return await self.run_provider_call(
                 image_platform.edit_images,
@@ -264,6 +291,8 @@ class RequestPlanningMixin:
                 attempt.model,
                 source_image_bytes_list,
                 1,
+                timeout_seconds=timeout_seconds, validate_reference_usage=validate_reference_usage,
+                reference_images=source_image_bytes_list,
             )
 
         self.ctx.logger.debug(
@@ -280,6 +309,7 @@ class RequestPlanningMixin:
             provider_prompt,
             attempt.model,
             1,
+            timeout_seconds=timeout_seconds, validate_reference_usage=validate_reference_usage,
         )
 
     @staticmethod

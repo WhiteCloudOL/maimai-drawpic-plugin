@@ -65,7 +65,10 @@ def test_accepted_task_query_never_resubmits_or_uses_fallback(make_plugin, monke
                     raise TimeoutError("query timeout") if failure == "timeout" else connector_error()
                 if kind == "comfyui":
                     return {accepted[0]: {"outputs": {"9": {"images": [{"filename": "result.png"}]}}}}
-                return {"output": {"task_status": "SUCCEEDED"}}
+                return {"output": {
+                    "task_status": "SUCCEEDED",
+                    "choices": [{"message": {"content": [{"image": "https://example.invalid/result.png"}]}}],
+                }}
 
             async def download(descriptor):
                 return image_bytes()
@@ -75,15 +78,13 @@ def test_accepted_task_query_never_resubmits_or_uses_fallback(make_plugin, monke
                 try:
                     if kind == "comfyui":
                         return await provider._execute_workflow({}, "文生图")
-                    await provider._execute_request("kling/kling-v3-image-generation", {})
-                    return [image_bytes()]
+                    return await provider._execute_request("kling/kling-v3-image-generation", {})
                 except errors.ProviderSubmittedError as exc:
                     failures.append(exc)
                     raise
 
             monkeypatch.setattr(provider, "_request_json", request)
-            if kind == "comfyui":
-                monkeypatch.setattr(provider, "_download_image", download)
+            monkeypatch.setattr(provider, "_download_image", download)
             service = plugin._require_draw_service()
             monkeypatch.setattr(service, "_run_image_request_attempt", generate)
             task = await plugin.drawpic_submit("phase regression")
@@ -193,3 +194,84 @@ def test_submitted_query_preserves_cancellation_and_moderation():
         assert captured.value is rejection and captured.value.rejected
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("status,code,expected", [
+    (408, "request_timeout", "UPSTREAM_UNCONFIRMED"),
+    (409, "duplicate", "UPSTREAM_UNCONFIRMED"),
+    (425, "server_busy", "UPSTREAM_UNCONFIRMED"),
+    (500, "model_overloaded", "UPSTREAM_UNCONFIRMED"),
+    (503, "service_unavailable", "UPSTREAM_UNCONFIRMED"),
+    (200, "server_busy", "UPSTREAM_REJECTED"),
+    (429, "ContentFilter", "MODERATION_REJECTED"),
+    (403, "CONTENT-POLICY", "MODERATION_REJECTED"),
+    (200, "Data_InspectionFailed", "MODERATION_REJECTED"),
+])
+def test_unknown_or_rejected_generation_cannot_switch_models(make_plugin, monkeypatch, status, code, expected):
+    async def run():
+        plugin = make_plugin()
+        config = plugin.get_plugin_config_data()
+        config["general"].update(request_retry_count=2, fallback_models=["backup"])
+        config["openai"]["models"].append("backup")
+        plugin.set_plugin_config(config)
+        await plugin.on_load()
+        try:
+            service = plugin._require_draw_service()
+            attempts = []
+
+            async def refused(**kwargs):
+                attempts.append(kwargs["attempt"].model)
+                raise module("domain.errors").ProviderRequestError(status, code, f"HTTP {status}")
+
+            monkeypatch.setattr(service, "_run_image_request_attempt", refused)
+            request = await plugin.drawpic_submit("status")
+            await asyncio.gather(*tuple(service.background_tasks))
+            result = await plugin.drawpic_task(request["task_id"])
+            assert len(attempts) == 1 and service.router.resolve_fallback_models(attempts[0])
+            assert result["error"]["code"] == expected
+            assert result["status"] == {
+                "MODERATION_REJECTED": "rejected",
+                "UPSTREAM_UNCONFIRMED": "unconfirmed",
+                "UPSTREAM_REJECTED": "failed",
+            }[expected]
+            assert not result["error"]["retry_submit"]
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+def test_image_batch_excludes_byte_identical_inputs_and_repeated_outputs():
+    async def run():
+        first, second = image_bytes("green"), image_bytes("blue")
+        generated_a, generated_b = image_bytes("pink"), image_bytes("navy")
+        service = module("application.drawing.planning").RequestPlanningMixin()
+        options = dict(timeout_seconds=2, reference_images=[first, second])
+
+        async def generate(*images):
+            return images
+
+        outputs = await service.run_provider_call(
+            generate, first, generated_a, second, image_bytes("pink"), generated_b, **options,
+        )
+        assert outputs == [generated_a, generated_b]
+        with pytest.raises(module("domain.errors").ProviderResultError, match="只返回了原始参考图") as failed:
+            await service.run_provider_call(generate, image_bytes("blue"), first, **options)
+        assert not failed.value.retryable and not failed.value.allow_fallback
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("body", [b"", b"[", b"[" * 2000, b"bad" * 100, None])
+def test_malformed_or_incomplete_response_cannot_repeat_billing(body):
+    from types import SimpleNamespace
+
+    async def chunks(size):
+        if body is None:
+            raise aiohttp.ClientPayloadError("truncated")
+        yield body
+
+    reply = SimpleNamespace(headers={}, content=SimpleNamespace(iter_chunked=chunks))
+    with pytest.raises(module("domain.errors").ProviderResultError) as failed:
+        asyncio.run(module("infrastructure.http").read_response_json(reply, max_bytes=256))
+    assert not failed.value.retryable and not failed.value.allow_fallback

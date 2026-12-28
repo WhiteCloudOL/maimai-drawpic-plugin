@@ -9,7 +9,7 @@ import json
 
 from ..domain.task_errors import TaskRequestError
 from .access import require_chat_access, require_integration_api
-from .drawing.admission import wait_for_admission
+from ..infrastructure.concurrency import wait_owned
 
 
 class RequestMixin:
@@ -194,7 +194,7 @@ class RequestMixin:
 
                 # Cancellation cannot abandon a settlement, and retries only touch
                 # the same idempotent reservation, never the provider request.
-                await wait_for_admission(asyncio.create_task(settle()))
+                await wait_owned(asyncio.create_task(settle()))
 
             async def refund(reservation, task_id: str = "") -> None:
                 if reservation is not None:
@@ -210,7 +210,7 @@ class RequestMixin:
             try:
                 quota_allowed, quota_message, reservation = await asyncio.shield(reservation_task)
             except asyncio.CancelledError:
-                _, _, reservation = await wait_for_admission(reservation_task)
+                _, _, reservation = await wait_owned(reservation_task)
                 await refund(reservation)
                 raise
             if not quota_allowed:

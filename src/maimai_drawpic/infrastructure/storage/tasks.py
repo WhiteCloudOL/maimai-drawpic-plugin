@@ -1,22 +1,30 @@
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field, replace
+from copy import deepcopy
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import wraps
 from pathlib import Path
 from threading import RLock
-from typing import Any, Callable, Dict, Literal, Optional, Set
+from typing import Any, Callable, Dict, List, Literal, Optional, Set
 from uuid import uuid4
-import json
 import re
 
 from .atomic import write_json_atomically
+from .quotas import QuotaSettlement
+from .settings import read_json_file
 from ..http import sanitize_provider_text
-from ...domain.task_errors import delivery_unconfirmed_message
+from ...domain.task_errors import TaskRequestError, delivery_status, delivery_unconfirmed_message, task_error
 
 
 DrawTaskStatus = Literal["pending", "running", "completed", "failed", "rejected"]
 DrawTaskType = Literal["draw", "edit_image"]
+
+
+def _local_timestamp(raw: str) -> datetime:
+    """历史记录按本地时间比较，带时区的时间戳先换算为同一时区。"""
+    value = datetime.fromisoformat(raw)
+    return value.astimezone().replace(tzinfo=None) if value.tzinfo is not None else value
 
 
 def _synchronized(method):
@@ -54,6 +62,14 @@ class DrawTaskRecord:
     last_status_query_at: datetime | None = None
     submission: Dict[str, Any] = field(default_factory=dict)
     error: Optional[Dict[str, Any]] = None
+    quota_reservation_id: str = field(default="", repr=False)
+
+    @property
+    def delivery(self) -> str:
+        return delivery_status(
+            requested=bool(self.stream_id), status=self.status, sent_count=self.sent_count,
+            expected_count=self.expected_delivery_count, unconfirmed=self.delivery_unconfirmed, error=self.error,
+        )
 
 
 class DrawTaskStore:
@@ -62,12 +78,14 @@ class DrawTaskStore:
     MAX_TASK_RECORDS = 500
 
     def __init__(
-        self, path: Path, logger: Any | None = None, *, sanitize: Callable[[str], str] = sanitize_provider_text
+        self, path: Path, logger: Any | None = None, *, sanitize: Callable[[str], str] = sanitize_provider_text,
+        flush_quota: Optional[Callable[[], None]] = None,
     ) -> None:
         self._lock = RLock()
         self.path = path
         self.logger = logger
         self.sanitize_message = sanitize
+        self._flush_quota = flush_quota
         self._tasks: dict[str, DrawTaskRecord] = {}
         self._load_failed = False
         self._latest_task_id_by_session: dict[str, str] = {}
@@ -113,9 +131,8 @@ class DrawTaskStore:
         # Unload cleanup must not replace the malformed file with empty state.
         self._load_failed = True
         try:
-            raw_text = self.path.read_text(encoding="utf-8")
-            raw_data = json.loads(raw_text)
-        except Exception as exc:
+            raw_data = read_json_file(self.path)
+        except (OSError, ValueError) as exc:
             raise ValueError("绘图任务文件无法读取，请从备份恢复；未清空幂等记录") from exc
 
         if not isinstance(raw_data, dict):
@@ -126,32 +143,23 @@ class DrawTaskStore:
         if not isinstance(raw_tasks, dict):
             raise ValueError("绘图任务集合格式错误；未清空幂等记录")
         request_ids: set[str] = set()
-        if isinstance(raw_tasks, dict):
-            for task_id, task_payload in raw_tasks.items():
-                record = self._deserialize_record(task_id, task_payload)
-                if record is None:
-                    raise ValueError(f"绘图任务记录 {task_id} 无效；未清空幂等记录")
-                request_id = record.submission.get("request_id")
-                if request_id:
-                    if request_id in request_ids:
-                        raise ValueError("绘图任务请求键重复；未清空幂等记录")
-                    request_ids.add(request_id)
-                normalized_tasks[task_id] = record
-
-        normalized_latest: dict[str, str] = {}
-        raw_latest = raw_data.get("latest_task_id_by_session", {})
-        if not isinstance(raw_latest, dict):
+        quota_reservations: set[str] = set()
+        for task_id, task_payload in raw_tasks.items():
+            record = self._deserialize_record(task_id, task_payload)
+            if record is None:
+                raise ValueError("绘图任务记录无效；未清空幂等记录")
+            request_id = record.submission.get("request_id")
+            if request_id:
+                if request_id in request_ids:
+                    raise ValueError("绘图任务请求键重复；未清空幂等记录")
+                request_ids.add(request_id)
+            if record.quota_reservation_id:
+                if record.quota_reservation_id in quota_reservations:
+                    raise ValueError("绘图任务额度凭据重复，已保留原件")
+                quota_reservations.add(record.quota_reservation_id)
+            normalized_tasks[task_id] = record
+        if not isinstance(raw_data.get("latest_task_id_by_session", {}), dict):
             raise ValueError("绘图任务索引格式错误；未清空幂等记录")
-        if isinstance(raw_latest, dict):
-            for session_key, task_id in raw_latest.items():
-                if (
-                    isinstance(session_key, str)
-                    and isinstance(task_id, str)
-                    and session_key.strip()
-                    and task_id.strip()
-                    and task_id in normalized_tasks
-                ):
-                    normalized_latest[session_key.strip()] = task_id.strip()
 
         self._tasks = normalized_tasks
         changed = False
@@ -163,7 +171,6 @@ class DrawTaskStore:
                 safe_error = self.sanitize_message(record.error["message"])
                 changed = changed or safe_error != record.error["message"]
                 record.error["message"] = safe_error
-        self._latest_task_id_by_session = normalized_latest
         self._prune_tasks()
         self._load_failed = False
         if changed:
@@ -176,14 +183,14 @@ class DrawTaskStore:
         if self._load_failed:
             raise ValueError("绘图任务文件尚未恢复，拒绝覆盖原件或接受新任务；未清空幂等记录")
         serialized_tasks = {
-            task_id: self._serialize_record(replace(record, persistence_pending=False))
+            task_id: self._serialize_record(record, for_storage=True)
             for task_id, record in self._tasks.items()
         }
         payload = {
             "tasks": serialized_tasks,
             "latest_task_id_by_session": self._latest_task_id_by_session,
         }
-        write_json_atomically(self.path, payload)
+        write_json_atomically(self.path, payload, None)
         for task_id, record in tuple(self._tasks.items()):
             if record.persistence_pending:
                 self._tasks[task_id] = replace(record, persistence_pending=False)
@@ -207,8 +214,12 @@ class DrawTaskStore:
         self._tasks[task_id] = replace(record, **changes, persistence_pending=True, updated_at=datetime.now())
 
     @_synchronized
+    def has_pending_terminal(self) -> bool:
+        return any(record.persistence_pending for record in self._tasks.values())
+
+    @_synchronized
     def retry_pending_terminal(self) -> None:
-        if not any(record.persistence_pending for record in self._tasks.values()):
+        if not self.has_pending_terminal():
             return
         try:
             self.save()
@@ -222,6 +233,10 @@ class DrawTaskStore:
 
         return len(self._tasks)
 
+    @staticmethod
+    def new_task_id() -> str:
+        return uuid4().hex[:12]
+
     @_synchronized
     def create_task(
         self,
@@ -234,13 +249,28 @@ class DrawTaskStore:
         provider: str,
         message: str,
         submission: Optional[Dict[str, Any]] = None,
+        active_limit: int = 0,
+        task_id: str = "",
+        quota_reservation_id: str = "",
     ) -> DrawTaskRecord:
         """创建任务记录。"""
 
-        if sum(item.persistence_pending or item.status in {"pending", "running"}
-               for item in self._tasks.values()) >= self.MAX_TASK_RECORDS:
+        # 同一个插件实例的所有入口及重载前后服务在同一把锁下申请执行名额。
+        active = sum(item.status in {"pending", "running"} for item in self._tasks.values())
+        if active_limit and active >= active_limit:
+            raise TaskRequestError(
+                "CONCURRENCY_LIMIT", f"已有 {active_limit} 个绘图任务正在执行，请等待完成后再提交", retry_submit=True,
+            )
+        if active + sum(item.persistence_pending for item in self._tasks.values()) >= self.MAX_TASK_RECORDS:
             raise ValueError("活动任务记录已满，请等待现有任务结束")
-        task_id = uuid4().hex[:12]
+        task_id = task_id or self.new_task_id()
+        if not re.fullmatch(r"[a-f0-9]{12}", task_id) or task_id in self._tasks:
+            raise ValueError("绘图任务编号无效或重复")
+        if quota_reservation_id and (
+            not re.fullmatch(r"[a-f0-9]{32}", quota_reservation_id)
+            or any(item.quota_reservation_id == quota_reservation_id for item in self._tasks.values())
+        ):
+            raise ValueError("绘图任务额度凭据无效或重复")
         record = DrawTaskRecord(
             task_id=task_id,
             session_key=session_key.strip(),
@@ -251,13 +281,14 @@ class DrawTaskStore:
             provider=provider,
             message=self.sanitize_message(message),
             submission=dict(submission or {}),
+            quota_reservation_id=quota_reservation_id,
         )
         previous_tasks = dict(self._tasks)
         previous_latest = dict(self._latest_task_id_by_session)
         self._tasks[task_id] = record
         self._latest_task_id_by_session[record.session_key] = task_id
-        self._prune_tasks()
         try:
+            self._prune_tasks()
             self.save()
         except Exception:
             # 持久化未成功不能留下可被幂等查询误认成已受理的内存记录。
@@ -265,6 +296,46 @@ class DrawTaskStore:
             self._latest_task_id_by_session = previous_latest
             raise
         return record
+
+    @_synchronized
+    def quota_settlements(self) -> Dict[str, QuotaSettlement]:
+        """提取已落盘的额度结论。重启中断、无明确投递结论的历史任务不补退。"""
+
+        outcomes: Dict[str, QuotaSettlement] = {}
+        for record in self._tasks.values():
+            token = record.quota_reservation_id
+            if not token or record.persistence_pending or record.status in {"pending", "running"}:
+                continue
+            code = record.error.get("code") if record.error else ""
+            if record.sent_count > 0:
+                outcomes[token] = "charge"
+            elif code != "RESTART_UNCONFIRMED" and (
+                record.status in {"failed", "rejected"}
+                or record.status == "completed" and record.delivery_unconfirmed
+            ):
+                outcomes[token] = "refund"
+        return outcomes
+
+    @_synchronized
+    def mark_interrupted(self) -> int:
+        """一次性标记重启前未终结的任务，避免逐条重写整个历史。"""
+        previous = self._tasks
+        interrupted = {
+            key: replace(
+                record, status="failed", message="插件已重启，旧任务结果待确认，请先核对提供商记录",
+                error=task_error("RESTART_UNCONFIRMED", "插件重启中断本地等待，未自动重新提交"),
+                updated_at=datetime.now(),
+            )
+            for key, record in previous.items() if record.status in {"pending", "running"}
+        }
+        if interrupted:
+            self._tasks = {**previous, **interrupted}
+            try:
+                self.save()
+            except Exception:
+                self._tasks = previous
+                raise
+        return len(interrupted)
 
     @_synchronized
     def validate_deletion(self, task_ids: Set[str]) -> None:
@@ -279,6 +350,7 @@ class DrawTaskStore:
     def delete_finished(self, task_ids: Set[str]) -> None:
         """在同一次落盘中移除任务、请求键并重建最近任务索引。"""
         self.validate_deletion(task_ids)
+        self._settle_before_removal(task_ids)
         previous_tasks, previous_latest = self._tasks, self._latest_task_id_by_session
         self._tasks = {key: value for key, value in previous_tasks.items() if key not in task_ids}
         self._prune_tasks()
@@ -309,13 +381,22 @@ class DrawTaskStore:
 
         return self._tasks.get(task_id.strip())
 
-    def get_latest_task(self, session_key: str) -> DrawTaskRecord | None:
-        """获取当前会话最近一个任务。"""
+    def get_latest_task(self, session_key: str, *, stream_id: Optional[str] = None) -> DrawTaskRecord | None:
+        """群号和用户相同但宿主会话不同的任务必须分开查询。"""
+        key = session_key.strip()
+        latest = self._tasks.get(self._latest_task_id_by_session.get(key, ""))
+        if stream_id is None or latest is not None and latest.stream_id == stream_id:
+            return latest
+        return max(
+            (task for task in self._tasks.copy().values() if task.session_key == key and task.stream_id == stream_id),
+            key=lambda task: task.created_at, default=None,
+        )
 
-        latest_task_id = self._latest_task_id_by_session.get(session_key.strip())
-        if not latest_task_id:
-            return None
-        return self._tasks.get(latest_task_id)
+    @_synchronized
+    def task_snapshot(self, task_id: str) -> Optional[Dict[str, Any]]:
+        """只复制正在查询的任务，避免每次轮询遍历全部记录。"""
+        task = self._tasks.get(task_id)
+        return self._serialize_record(task) if task is not None else None
 
     @_synchronized
     def update_task(
@@ -333,6 +414,7 @@ class DrawTaskStore:
         expected_delivery_count: Optional[int] = None,
         delivery_unconfirmed: Optional[bool] = None,
         task_type: Optional[str] = None,
+        prepared_references: Optional[Dict[str, Any]] = None,
     ) -> DrawTaskRecord | None:
         """更新任务状态；任务不存在时返回 None 而非抛出 KeyError。"""
 
@@ -351,6 +433,9 @@ class DrawTaskStore:
             if task_type not in {"draw", "edit_image"} or record.generated_count and task_type != record.task_type:
                 raise ValueError("任务模式只能在生成前确定")
             record.task_type = task_type
+        if prepared_references is not None and record.submission:
+            # 任务详情展示实际准备的输入，保留原始请求及其幂等签名。
+            record.submission = {**record.submission, "prepared_references": prepared_references}
         if error is not None:
             record.error = {**error, "message": self.sanitize_message(error["message"])}
         if result_count is not None:
@@ -384,27 +469,45 @@ class DrawTaskStore:
         if record is None:
             self._log_warning("记录状态查询时未找到 task_id=%s，可能已被配置重载清理", task_id)
             return None
-        previous = record
+        # 查询时间随下一次任务写入保存，轮询不单独重写整份任务和幂等记录。
         record = replace(record, last_status_query_at=datetime.now())
         self._tasks[task_id] = record
-        try:
-            self.save()
-        except Exception:
-            self._tasks[task_id] = previous
-            raise
         return record
 
     @staticmethod
-    def _serialize_record(record: DrawTaskRecord) -> dict[str, Any]:
-        """序列化任务记录。"""
+    def _summary(record: DrawTaskRecord) -> Dict[str, Any]:
+        """列表查询使用独立的公开字段，不遍历每条任务的提示词和内部提交参数。"""
+        return {
+            "task_id": record.task_id, "task_type": record.task_type, "status": record.status,
+            "provider": record.provider, "model": record.model, "message": record.message,
+            "sent_count": record.sent_count, "result_count": record.result_count,
+            "generated_count": record.generated_count, "expected_delivery_count": record.expected_delivery_count,
+            "delivery_unconfirmed": record.delivery_unconfirmed, "persistence_pending": record.persistence_pending,
+            "created_at": record.created_at.isoformat(), "updated_at": record.updated_at.isoformat(),
+            "last_status_query_at": record.last_status_query_at.isoformat() if record.last_status_query_at else None,
+            "error": dict(record.error) if record.error is not None else None,
+        }
 
-        payload = asdict(record)
-        payload["created_at"] = record.created_at.isoformat()
-        payload["updated_at"] = record.updated_at.isoformat()
-        payload["last_status_query_at"] = (
-            record.last_status_query_at.isoformat() if record.last_status_query_at is not None else None
+    @classmethod
+    def _serialize_record(cls, record: DrawTaskRecord, *, for_storage: bool = False) -> Dict[str, Any]:
+        """持锁写盘期间可直接引用提交参数，返回给调用方的快照须独立。"""
+        payload = cls._summary(record)
+        payload.update(
+            session_key=record.session_key, stream_id=record.stream_id, prompt=record.prompt,
+            submission=record.submission if for_storage else deepcopy(record.submission),
         )
+        if for_storage:
+            payload["persistence_pending"] = False
+            if record.quota_reservation_id:
+                payload["quota_reservation_id"] = record.quota_reservation_id
         return payload
+
+    @_synchronized
+    def summaries(self) -> List[Dict[str, Any]]:
+        return [
+            {**self._summary(record), "origin": record.submission.get("origin", "")}
+            for record in self._tasks.values()
+        ]
 
     @_synchronized
     def snapshot(self) -> list[dict[str, Any]]:
@@ -418,6 +521,11 @@ class DrawTaskStore:
         if not isinstance(payload, dict):
             return None
         if not re.fullmatch(r"[a-f0-9]{12}", task_id) or payload.get("task_id", task_id) != task_id:
+            return None
+        quota_reservation_id = payload.get("quota_reservation_id", "")
+        if not isinstance(quota_reservation_id, str) or (
+            quota_reservation_id and not re.fullmatch(r"[a-f0-9]{32}", quota_reservation_id)
+        ):
             return None
         status = payload.get("status", "pending")
         task_type = payload.get("task_type", "draw")
@@ -459,11 +567,11 @@ class DrawTaskStore:
             return None
 
         try:
-            created_at = datetime.fromisoformat(str(payload.get("created_at") or ""))
-            updated_at = datetime.fromisoformat(str(payload.get("updated_at") or ""))
+            created_at = _local_timestamp(payload["created_at"])
+            updated_at = _local_timestamp(payload["updated_at"])
             last_status_query_raw = payload.get("last_status_query_at")
             last_status_query_at = (
-                datetime.fromisoformat(str(last_status_query_raw))
+                _local_timestamp(last_status_query_raw)
                 if isinstance(last_status_query_raw, str) and last_status_query_raw.strip()
                 else None
             )
@@ -476,7 +584,7 @@ class DrawTaskStore:
                 task_id=str(payload.get("task_id") or task_id).strip(),
                 session_key=str(payload.get("session_key") or "").strip(),
                 stream_id=str(payload.get("stream_id") or "").strip(),
-                task_type=str(payload.get("task_type") or "draw").strip(),  # type: ignore[arg-type]
+                task_type=task_type,
                 prompt="",
                 model=str(payload.get("model") or "").strip(),
                 provider=str(payload.get("provider") or "").strip(),
@@ -492,8 +600,9 @@ class DrawTaskStore:
                 last_status_query_at=last_status_query_at,
                 submission=dict(submission),
                 error=payload.get("error"),
+                quota_reservation_id=quota_reservation_id,
             )
-        except Exception:
+        except (TypeError, ValueError, OverflowError, OSError):
             return None
 
     def _log_warning(self, message: str, *args: Any) -> None:
@@ -501,6 +610,12 @@ class DrawTaskStore:
 
         if self.logger is not None:
             self.logger.warning(message, *args)
+
+    def _settle_before_removal(self, task_ids: Set[str]) -> None:
+        """删除任务前先写回未结清的额度，避免丢失异常重启后的补账依据。"""
+
+        if self._flush_quota and any(self._tasks[key].quota_reservation_id for key in task_ids):
+            self._flush_quota()
 
     def _prune_tasks(self) -> None:
         """仅保留最近的任务记录，并重建会话索引。"""
@@ -511,7 +626,9 @@ class DrawTaskStore:
                 key=lambda record: (record.persistence_pending or record.status in {"pending", "running"}, record.created_at),
                 reverse=True,
             )[: self.MAX_TASK_RECORDS]
-            self._tasks = {record.task_id: record for record in newest_tasks}
+            retained = {record.task_id: record for record in newest_tasks}
+            self._settle_before_removal(self._tasks.keys() - retained.keys())
+            self._tasks = retained
 
         latest_by_session: dict[str, DrawTaskRecord] = {}
         for record in self._tasks.values():

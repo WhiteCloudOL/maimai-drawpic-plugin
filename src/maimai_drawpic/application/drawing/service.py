@@ -1,8 +1,8 @@
-from typing import Any, Awaitable, Callable, Dict, Optional
-import asyncio
-import re
-import inspect
 from contextlib import contextmanager
+from typing import Any, Awaitable, Callable, Dict, Generator, Optional, Set
+import asyncio
+import inspect
+import re
 
 from ..moderation import DrawpicModerationService
 from ...infrastructure.storage.results import ImageResultStore
@@ -14,7 +14,8 @@ from .prompts import PromptReviewMixin
 from .planning import RequestPlanningMixin
 from .execution import ImageExecutionMixin
 from .queries import TaskQueryMixin
-from .admission import persist_submission, tracked_submission, wait_for_admission
+from .admission import persist_submission, tracked_submission
+from ...infrastructure.concurrency import wait_owned
 from ...domain.task_errors import task_error
 from ..references.service import ReferencePreparation
 
@@ -118,19 +119,30 @@ class DrawService(
         self.result_store = result_store
         self.background_tasks: set[asyncio.Task[Any]] = set()
         self._submissions: dict[asyncio.Task[Any], int] = {}
+        self._admitting: Dict[str, bool] = {}
         self._started_task_ids: set[str] = set()
-        self._settlement_tasks: set[asyncio.Task[Any]] = set()
+        self._settlement_tasks: Dict[asyncio.Task[Any], str] = {}
         self._admission_closed = False
 
     @property
     def has_active_work(self) -> bool:
         return bool(self.background_tasks or self._submissions or self._settlement_tasks)
 
+    @property
+    def active_task_ids(self) -> Set[str]:
+        """登记、执行和结算期间均保护任务记录及图片。"""
+        active = {task.get_name().removeprefix("maimai-drawpic:") for task in self.background_tasks if not task.done()}
+        active.update(self._admitting)
+        active.update(self._settlement_tasks.values())
+        return active
+
     @contextmanager
-    def submission_scope(self):
+    def submission_scope(self) -> Generator[None, None, None]:
         if self._admission_closed:
             raise RuntimeError("插件正在卸载，不能提交新的绘图任务")
         current = asyncio.current_task()
+        if current is None:
+            raise RuntimeError("需要在异步任务中提交绘图")
         self._submissions[current] = self._submissions.get(current, 0) + 1
         try:
             yield
@@ -142,25 +154,54 @@ class DrawService(
                 self._submissions.pop(current, None)
 
     def close_admission(self) -> None:
+        """同步通知提交方和执行协程，收尾与持久化任务保持独立。"""
         self._admission_closed = True
+        for task in (*self._submissions, *self.background_tasks):
+            if task is not asyncio.current_task() and not task.cancelling():
+                task.cancel()
+
+    def cancel_admission(self, task_id: str) -> bool:
+        if task_id not in self._admitting:
+            return False
+        self._admitting[task_id] = True
+        return True
 
     async def cancel_submissions(self) -> None:
         tasks = [task for task in self._submissions if task is not asyncio.current_task()]
         for task in tasks:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=self.SHUTDOWN_WAIT_SECONDS)
             if pending:
                 raise RuntimeError("卸载尚未完成：任务提交仍在收尾，稍后重试卸载")
 
+    def _track_settlement(self, task_id: str, work: asyncio.Task[Any]) -> None:
+        self._settlement_tasks[work] = task_id
+        work.add_done_callback(lambda done: self._settlement_tasks.pop(done, None))
+
+    async def _wait_settlements(self, task_id: Optional[str], deadline: Optional[float]) -> bool:
+        """只等待指定任务的结算，卸载时等待全部。调用方退出不能取消结算本身。"""
+        loop = asyncio.get_running_loop()
+        while True:
+            work = [task for task, owner in self._settlement_tasks.items() if task_id is None or owner == task_id]
+            if not work:
+                return True
+            timeout = None if deadline is None else max(0.0, deadline - loop.time())
+            _, pending = await asyncio.wait(work, timeout=timeout)
+            if pending:
+                return False
+
+    async def wait_cancellation(self, task_id: str, task: asyncio.Task[Any]) -> bool:
+        """执行协程和首次运行前被取消的收尾协程共用同一段取消等待时间。"""
+        deadline = asyncio.get_running_loop().time() + self.CANCEL_WAIT_SECONDS
+        _, pending = await asyncio.wait({task}, timeout=self.CANCEL_WAIT_SECONDS)
+        return not pending and await self._wait_settlements(task_id, deadline)
+
     async def wait_settlement(self, *, bounded: bool = False) -> None:
-        while self._settlement_tasks:
-            if bounded:
-                _, pending = await asyncio.wait(tuple(self._settlement_tasks), timeout=self.SHUTDOWN_WAIT_SECONDS)
-                if pending:
-                    raise RuntimeError("卸载尚未完成：任务结算仍在收尾，稍后重试卸载")
-            else:
-                await asyncio.gather(*tuple(self._settlement_tasks), return_exceptions=True)
+        deadline = asyncio.get_running_loop().time() + self.SHUTDOWN_WAIT_SECONDS if bounded else None
+        if not await self._wait_settlements(None, deadline):
+            raise RuntimeError("卸载尚未完成：任务结算仍在收尾，稍后重试卸载")
 
     def resolve_request_timeout_seconds(self) -> int:
         """解析请求超时时间。"""
@@ -213,7 +254,7 @@ class DrawService(
             finally:
                 if on_task_unsuccessful is not None:
                     try:
-                        result = on_task_unsuccessful(task_id, "failed", "任务已取消")
+                        result = on_task_unsuccessful(task_id, "cancelled", "任务已取消")
                         if inspect.isawaitable(result):
                             await result
                     except Exception:
@@ -221,12 +262,16 @@ class DrawService(
 
         def finished(done: asyncio.Task[Any]) -> None:
             self.background_tasks.discard(done)
+            if not done.cancelled() and (error := done.exception()) is not None:
+                self.ctx.logger.error(
+                    "后台任务异常退出: task_id=%s error_type=%s", task_id, type(error).__name__,
+                    exc_info=(type(error), error, error.__traceback__),
+                )
             started = task_id in self._started_task_ids
             self._started_task_ids.discard(task_id)
             if not started:
                 cleanup = asyncio.create_task(settle_unstarted())
-                self._settlement_tasks.add(cleanup)
-                cleanup.add_done_callback(self._settlement_tasks.discard)
+                self._track_settlement(task_id, cleanup)
 
         task.add_done_callback(finished)
 
@@ -242,22 +287,22 @@ class DrawService(
                         await asyncio.sleep(0.05 * (attempt + 1))
                 except Exception:
                     break
-            self.task_store.defer_terminal(task_id, **changes)
+            await asyncio.to_thread(self.task_store.defer_terminal, task_id, **changes)
             self.ctx.logger.error(
                 "绘图终态待落盘: task_id=%s status=%s；恢复存储后查询或卸载会重试保存，不会重新生成或发送",
                 task_id, changes["status"],
             )
 
         pending = asyncio.create_task(persist())
-        self._settlement_tasks.add(pending)
-        pending.add_done_callback(self._settlement_tasks.discard)
-        await wait_for_admission(pending)
+        self._track_settlement(task_id, pending)
+        await wait_owned(pending)
 
     async def cancel_background_tasks(self) -> None:
         """Bound shutdown without discarding ownership of live SDK threads."""
         tasks = list(self.background_tasks)
         for task in tasks:
-            task.cancel()
+            if not task.cancelling():
+                task.cancel()
         if tasks:
             _, pending = await asyncio.wait(tasks, timeout=self.SHUTDOWN_WAIT_SECONDS)
             if pending:
@@ -290,6 +335,7 @@ class DrawService(
         on_task_successful: Callable[[str, str, str], Awaitable[None] | None] | None = None,
         submission: Optional[Dict[str, Any]] = None,
         reference_preparation: Optional[ReferencePreparation] = None,
+        quota_reservation_id: str = "",
     ) -> dict[str, Any]:
         """启动后台绘图任务，源图为空时文生图，存在源图时图生图。"""
 
@@ -311,7 +357,8 @@ class DrawService(
             novelai_mode=novelai_mode,
             novelai_artist_tags=novelai_artist_tags,
         )
-        self.router.validate_source_image_count(primary_attempt.model, len(normalized_source_images))
+        if reference_preparation is None:
+            self.router.validate_source_image_count(primary_attempt.model, len(normalized_source_images))
         if is_image_edit and self.router.get_image_edit_unsupported_reason(primary_attempt.model):
             self.ctx.logger.warning(
                 "拒绝提交图生图任务: model=%s stream_id=%s user_id=%s group_id=%s platform=%s source_image_count=%s reason=%s",
@@ -341,22 +388,32 @@ class DrawService(
         if unavailable:
             self.ctx.logger.warning("部分生图备选模型不可用: %s", unavailable)
 
-        task_record = await persist_submission(
-            self.task_store,
-            session_key=self.build_session_key(
+        timeout_seconds = self.router.resolve_model_request_timeout_seconds(primary_attempt.model)
+        # 列表能先于提交方收到回执看到 pending。登记编号以便这段时间的取消也能生效。
+        task_id = self.task_store.new_task_id()
+        if task_id in self._admitting:
+            raise ValueError("绘图任务编号重复，请重新提交")
+        self._admitting[task_id] = False
+        try:
+            task_record = await persist_submission(
+                self.task_store, task_id=task_id, settle=self.persist_terminal,
+                session_key=self.build_session_key(
+                    stream_id=stream_id,
+                    user_id=user_id,
+                    group_id=group_id,
+                    platform=platform_name,
+                ),
                 stream_id=stream_id,
-                user_id=user_id,
-                group_id=group_id,
-                platform=platform_name,
-            ),
-            stream_id=stream_id,
-            task_type=task_type,
-            prompt=prompt,
-            model=primary_attempt.model,
-            provider=primary_attempt.provider_name,
-            message="任务已创建，等待后台执行",
-            submission=submission,
-        )
+                task_type=task_type,
+                prompt=prompt,
+                model=primary_attempt.model,
+                provider=primary_attempt.provider_name,
+                message="任务已创建，等待后台执行",
+                submission=submission,
+                quota_reservation_id=quota_reservation_id,
+            )
+        finally:
+            cancel_requested = self._admitting.pop(task_id)
         background_task = asyncio.create_task(
             self._background_image_request(
                 task_id=task_record.task_id,
@@ -382,27 +439,23 @@ class DrawService(
             name=f"maimai-drawpic:{task_record.task_id}",
         )
         self.track_background_task(background_task, task_record.task_id, on_task_unsuccessful)
+        if cancel_requested:
+            background_task.cancel()
+        origin = submission.get("origin", "chat") if submission else "chat"
+        self.ctx.logger.info(
+            "绘图任务已提交: task_id=%s task_type=%s provider=%s model=%s source_image_count=%s origin=%s reference_preparation=%s",
+            task_record.task_id, task_type, primary_attempt.provider_name, primary_attempt.model,
+            len(normalized_source_images), origin, reference_preparation is not None,
+        )
         if notify_start:
-            self.ctx.logger.info(
-                "绘图任务已提交: task_id=%s task_type=%s primary_provider=%s primary_model=%s fallback_model=%s stream_id=%s user_id=%s group_id=%s platform=%s provided_source_image_count=%s reference_preparation=%s",
-                task_record.task_id,
-                task_type,
-                primary_attempt.provider_name,
-                primary_attempt.model,
-                fallback_model or "未启用",
-                stream_id,
-                user_id,
-                group_id,
-                platform_name,
-                len(normalized_source_images),
-                reference_preparation is not None,
-            )
+            self.ctx.logger.debug("聊天绘图受理: task_id=%s platform=%s fallback_model=%s",
+                                  task_record.task_id, platform_name, fallback_model or "未启用")
         stage = "正在准备绘图输入" if reference_preparation is not None else "等待后台执行"
         payload = {
             "success": True,
             "message": (
                 f"绘图任务已受理，task_id={task_record.task_id}，{stage}。"
-                "可告知用户任务已受理。收到最终结果前请勿承诺完成时间。"
+                "仅告知已受理，请勿重复提交、承诺完成时间或声称已画好或发出。"
                 f"至少等待 {self.STATUS_RECHECK_INTERVAL_SECONDS} 秒后再查询状态。"
             ),
             "provider": primary_attempt.provider_name,
@@ -411,7 +464,9 @@ class DrawService(
             "fallback_model": fallback_model,
             "fallback_models": fallback_models,
             "task_type": task_type,
-            "timeout_seconds": self.resolve_request_timeout_seconds(),
+            "status": "pending",
+            "is_finished": False,
+            "timeout_seconds": timeout_seconds,
             "task_id": task_record.task_id,
         }
         if is_image_edit:

@@ -4,7 +4,7 @@ from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime
 from pathlib import Path
 from threading import RLock
-from typing import Any, Literal
+from typing import Any, Dict, Literal
 from uuid import uuid4
 
 from .atomic import write_json_atomically
@@ -14,6 +14,7 @@ from ..concurrency import synchronized
 
 QuotaPeriod = Literal["daily", "weekly", "monthly", "once"]
 QuotaAction = Literal["add", "remove", "set"]
+QuotaSettlement = Literal["charge", "refund"]
 
 
 @dataclass(slots=True)
@@ -45,6 +46,7 @@ class UserQuotaStore:
         self.path = path
         self.logger = logger
         self.records: dict[str, UserQuotaRecord] = {}
+        self._settlements: Dict[str, QuotaSettlement] = {}
         self._load_failed = False
 
     def bind_logger(self, logger: Any | None) -> None:
@@ -69,6 +71,7 @@ class UserQuotaStore:
             raise ValueError("用户额度文件格式不正确，已保留原件")
 
         records: dict[str, UserQuotaRecord] = {}
+        seen_reservations: set[str] = set()
         fields = {"period_key", "used", "quota_override", "reservation_ids"}
         for user_id, payload in raw_data.items():
             if (
@@ -87,8 +90,11 @@ class UserQuotaStore:
                 not isinstance(reservation_ids, list)
                 or any(not isinstance(value, str) or not value for value in reservation_ids)
                 or len(reservation_ids) != len(set(reservation_ids))
+                or len(reservation_ids) > payload["used"]
+                or not seen_reservations.isdisjoint(reservation_ids)
             ):
                 raise ValueError("用户额度预留记录格式不正确，已保留原件")
+            seen_reservations.update(reservation_ids)
             records[user_id] = UserQuotaRecord(
                 period_key=payload["period_key"],
                 used=payload["used"],
@@ -104,10 +110,38 @@ class UserQuotaStore:
 
         if self._load_failed:
             raise ValueError("用户额度文件尚未恢复，拒绝覆盖原件")
+        records = self.records
+        if self._settlements:
+            # 先在副本上结算。写入失败时原消费、凭据及结算意图一并保留。
+            records = dict(self.records)
+            for key, record in self.records.items():
+                if not record.reservation_ids:
+                    continue
+                settled = self._settlements.keys() & record.reservation_ids
+                if settled:
+                    records[key] = replace(
+                        record,
+                        used=record.used - sum(self._settlements[token] == "refund" for token in settled),
+                        reservation_ids=[token for token in record.reservation_ids if token not in settled],
+                    )
         write_json_atomically(
             self.path,
-            {user_id: asdict(record) for user_id, record in self.records.items()},
+            {user_id: asdict(record) for user_id, record in records.items()},
         )
+        self.records = records
+        self._settlements.clear()
+
+    @synchronized
+    def retry_settlements(self, outcomes: Dict[str, QuotaSettlement] | None = None) -> None:
+        """恢复有终态依据且仍在当前账本中的预留，不推断未关联的消费。"""
+
+        if outcomes:
+            for record in self.records.values():
+                for token in record.reservation_ids:
+                    if token in outcomes and self._settlements.get(token) != "charge":
+                        self._settlements[token] = outcomes[token]
+        if self._settlements:
+            self.save()
 
     @synchronized
     def get_remaining(self, user_id: str, *, period: QuotaPeriod, default_quota: int) -> int:
@@ -175,12 +209,12 @@ class UserQuotaStore:
                 period=reservation.period,
                 default_quota=reservation.default_quota,
             )
-        record = replace(record, reservation_ids=list(record.reservation_ids))
-        if refund:
-            record.used = max(record.used - 1, 0)
-        record.reservation_ids.remove(reservation.reservation_id)
+        token = reservation.reservation_id
+        if self._settlements.get(token) != "charge":
+            self._settlements[token] = "refund" if refund else "charge"
+        self.save()
+        record = self.records[reservation.quota_key]
         quota = self._resolve_quota(record, reservation.default_quota)
-        self._commit_record(reservation.quota_key, record)
         return max(quota - record.used, 0)
 
     @synchronized
@@ -206,6 +240,7 @@ class UserQuotaStore:
     ) -> int:
         """调整用户当前周期剩余次数，并返回调整后的剩余次数。"""
 
+        self.retry_settlements()
         record = self._get_record(user_id, period)
         quota = self._resolve_quota(record, default_quota)
         remaining = max(quota - record.used, 0)
