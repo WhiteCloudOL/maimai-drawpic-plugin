@@ -49,23 +49,31 @@ def without_negative_prompt_options(options: Dict[str, Any]) -> Dict[str, Any]:
     return {key: value for key, value in options.items() if key not in NEGATIVE_PROMPT_OPTION_KEYS}
 
 
+def validate_character_slots(key: str, value: Any) -> int:
+    """校验 NovelAI 角色结构，返回包含占位的槽位数。"""
+    if not isinstance(value, dict) or not isinstance(value.get("caption", {}), dict):
+        raise ValueError(f"扩展参数 {key} 及其 caption 必须是 JSON 对象")
+    if key == "v4_negative_prompt" and "caption" not in value:
+        raise ValueError("扩展参数 v4_negative_prompt.caption 必须是对象")
+    caption = value.get("caption", {})
+    if not isinstance(caption.get("base_caption", ""), str):
+        raise ValueError(f"扩展参数 {key}.caption.base_caption 必须是字符串")
+    characters = caption.get("char_captions", [])
+    if not isinstance(characters, list):
+        raise ValueError(f"扩展参数 {key}.caption.char_captions 必须是列表")
+    for index, character in enumerate(characters, start=1):
+        if not isinstance(character, dict) or not isinstance(character.get("char_caption", ""), str):
+            raise ValueError(f"扩展参数 {key} 第 {index} 个角色必须是对象且 char_caption 必须是字符串")
+    return len(characters)
+
+
 def v4_negative_prompt_option(options: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """校验并复制 NAI 结构化反向词，保留角色顺序、坐标和协议标记。"""
 
     value = options.get("v4_negative_prompt")
     if value is None:
         return None
-    if not isinstance(value, dict) or not isinstance(value.get("caption"), dict):
-        raise ValueError("扩展参数 v4_negative_prompt.caption 必须是对象")
-    caption = value["caption"]
-    if not isinstance(caption.get("base_caption", ""), str):
-        raise ValueError("扩展参数 v4_negative_prompt.caption.base_caption 必须是字符串")
-    characters = caption.get("char_captions", [])
-    if not isinstance(characters, list):
-        raise ValueError("扩展参数 v4_negative_prompt.caption.char_captions 必须是列表")
-    for index, character in enumerate(characters, start=1):
-        if not isinstance(character, dict) or not isinstance(character.get("char_caption", ""), str):
-            raise ValueError(f"扩展参数 v4_negative_prompt 第 {index} 个角色必须是对象且 char_caption 必须是字符串")
+    validate_character_slots("v4_negative_prompt", value)
     return deepcopy(value)
 
 

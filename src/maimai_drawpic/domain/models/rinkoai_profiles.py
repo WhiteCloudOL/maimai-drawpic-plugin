@@ -3,6 +3,8 @@
 from typing import Any, Dict
 from urllib.parse import urlsplit
 
+from .openai_profiles import openai_extensions
+
 
 RINKOAI_EDIT_UNSUPPORTED_REASON = (
     "RinkoAI 的 NAI 聊天绘图接口目前未验证支持图生图："
@@ -34,7 +36,7 @@ def build_rinkoai_payload(
         raise ValueError("RinkoAI NAI 兼容模式当前仅支持单次生成一张图片")
     # 不混发 Gemini contents，也不把 Images API 的参数假定为 NAI 参数。
     # 保留扩展字段，但不允许扩展参数改变模型、消息或启用流式响应。
-    payload = dict(extra_parameters)
+    payload = openai_extensions(extra_parameters, chat=True)
     payload.update(
         {
             "model": model,
@@ -42,5 +44,4 @@ def build_rinkoai_payload(
             "stream": False,
         }
     )
-    payload.pop("n", None)
     return payload

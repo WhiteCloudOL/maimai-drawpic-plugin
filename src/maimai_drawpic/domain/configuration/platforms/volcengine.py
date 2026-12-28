@@ -45,12 +45,13 @@ class VolcengineModelConfig(NegativePromptConfig):
         default=[
             "doubao-seedream-5-0-flash-260915",
             "doubao-seedream-5-0-pro-260628",
-            "doubao-seedream-5-0-260128",
+            "doubao-seedream-4-0-260415",
+            "doubao-seedream-5-5-261028",
         ],
         description="火山引擎方舟图片模型列表",
         json_schema_extra={
             "label": "火山引擎模型列表",
-            "hint": "统一填写 Model ID 或 Endpoint ID；名称含 t2i/i2i 的旧模型会自动限制任务类型，其余模型默认同时支持文生图与图生图",
+            "hint": "按量服务填写模型 ID 或接入点 ID。Agent Plan 使用专用模型名，如 doubao-seedream-5.0-pro。",
             "order": 1,
         },
     )
@@ -59,7 +60,7 @@ class VolcengineModelConfig(NegativePromptConfig):
         description="火山引擎图片默认分辨率",
         json_schema_extra={
             "label": "默认分辨率",
-            "hint": "填写 1K/1.5K/2K/4K 或宽x高；必须使用小写 x，插件会兼容旧配置中的 * 和 ×",
+            "hint": "5.5 和 5.0 支持 1K、1.5K、2K。4.0 支持 1K、2K、4K。也可填写宽x高。",
             "order": 4,
         },
     )
@@ -98,7 +99,7 @@ class VolcengineModelConfig(NegativePromptConfig):
         description="火山引擎生成图片的文件格式",
         json_schema_extra={
             "label": "输出文件格式",
-            "hint": "可选 png 或 jpeg；仅 Seedream 5.0 系列支持，留空跟随模型默认值",
+            "hint": "Seedream 5.5 和 5.0 可选 png 或 jpeg，留空跟随模型默认值",
             "placeholder": "png / jpeg",
             "order": 7.1,
         },
@@ -108,7 +109,7 @@ class VolcengineModelConfig(NegativePromptConfig):
         description="火山引擎组图生成模式",
         json_schema_extra={
             "label": "组图生成",
-            "hint": "auto 允许 Seedream 5.0 lite、4.5、4.0 自动生成组图；其他模型会自动忽略",
+            "hint": "选择 auto 后，Seedream 4.0 可根据提示生成组图。5.5 和 5.0 pro/flash 仅生成单图",
             "options": ["disabled", "auto"],
             "order": 7.2,
         },
@@ -129,27 +130,27 @@ class VolcengineModelConfig(NegativePromptConfig):
         description="是否允许支持的火山引擎模型调用联网搜索工具",
         json_schema_extra={
             "label": "启用联网搜索",
-            "hint": "仅 Seedream 5.0 lite 支持；模型会自行判断是否需要联网，并可能增加延迟",
+            "hint": "仅适用于仍提供 Seedream 5.0 lite 的兼容服务。方舟已下线此型号",
             "order": 7.4,
         },
     )
     background: str = Field(
         default="",
-        pattern=r"^(?:opaque|transparent)?$",
-        description="火山引擎图生图透明通道模式",
+        pattern=r"^(?:auto|opaque|transparent)?$",
+        description="火山引擎透明通道模式",
         json_schema_extra={
-            "label": "图生图背景模式",
-            "hint": "可选 opaque 或 transparent，留空不传；仅 Seedream 5.0 pro/flash 图生图支持；transparent 要求单张透明源图且不能输出 jpeg",
-            "placeholder": "opaque / transparent",
+            "label": "背景模式",
+            "hint": "opaque 不透明，transparent 透明。5.5 还可选 auto。5.0 透明编辑需一张带透明通道的 PNG。拆分图层时请留空。",
+            "placeholder": "auto / opaque / transparent",
             "order": 7.5,
         },
     )
     layer_decomposition: bool = Field(
         default=False,
-        description="是否启用 Seedream 5.0 pro/flash 图层拆分",
+        description="是否启用 Seedream 5.5 或 5.0 pro/flash 图层拆分",
         json_schema_extra={
             "label": "启用图层拆分",
-            "hint": "仅 Seedream 5.0 pro/flash 图生图支持，且必须只输入一张图片；会返回底图和多个图层",
+            "hint": "Seedream 5.5 和 5.0 pro/flash 可将单张 PNG 或 JPEG 拆成底图和多个图层。分辨率请使用档位",
             "order": 7.6,
         },
     )
@@ -203,7 +204,7 @@ class VolcengineModelConfig(NegativePromptConfig):
         description="是否在调用火山引擎提供商前将提示词改写为英文",
         json_schema_extra={
             "label": "英文提示词改写",
-            "hint": "开启后会调用 MaiBot replyer 模型将非英文提示词改写为英文；多数即梦/豆包模型可直接使用中文",
+            "hint": "开启后先将提示词改写为英文。即梦可直接使用中文。",
             "order": 13,
         },
     )

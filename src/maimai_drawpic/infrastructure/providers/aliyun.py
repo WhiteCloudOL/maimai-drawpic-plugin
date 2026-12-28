@@ -2,27 +2,40 @@
 
 from __future__ import annotations
 
-from typing import Any
+from io import BytesIO
+from PIL import Image
+from typing import Any, FrozenSet, Set
 from urllib.parse import urlsplit
 import aiohttp
 import asyncio
 import base64
 import json
+import math
 import re
 import time
 
-from ..media.collection import bounded_results
-from ..media.images import detect_mime_type
-from ..http import provider_response_error, sanitized_log_args
+from ...domain.errors import ProviderOutcomeUnknown, ProviderRequestError, ProviderResultError, ProviderSubmittedError
+from .requests import encode_json_body, generation_submission, query_submitted_task, submitted_task, validate_submission
+from .responses import non_result_item, require_final_result
+from ..http import (
+    HttpProxySettings,
+    has_generation_receipt,
+    provider_response_error,
+    read_response_text,
+    sanitize_provider_text,
+    sanitize_provider_url,
+    sanitized_log_args,
+)
+from ..media.collection import MAX_RESULT_PIXELS, bounded_results, decode_result_base64
 from ..media.downloads import download_image
-from ...domain.errors import ProviderRequestError, ProviderResultError
-from .requests import generation_submission, query_submitted_task, submitted_task
-from ..http import HttpProxySettings, read_response_text, sanitize_provider_url
+from ..media.images import check_requested_size, detect_mime_type, validate_image_bytes
 from ...domain.models.aliyun_profiles import (
     AliyunRequestOptions,
+    aliyun_model_availability_error,
     build_aliyun_parameters,
     resolve_aliyun_model_profile,
     supports_aliyun_negative_prompt,
+    validate_aliyun_prompt,
     validate_aliyun_task,
 )
 
@@ -33,7 +46,7 @@ class AliyunImage:
     _SYNC_GENERATION_PATH = "services/aigc/multimodal-generation/generation"
     _ASYNC_GENERATION_PATH = "services/aigc/image-generation/generation"
     _ASYNC_HEADER = {"X-DashScope-Async": "enable"}
-    _TERMINAL_FAILURE_STATES = {"FAILED", "CANCELED", "UNKNOWN"}
+    _TERMINAL_FAILURE_STATES = {"FAILED", "CANCELED", "CANCELLED", "EXPIRED", "UNKNOWN"}
 
     def __init__(
         self,
@@ -41,7 +54,7 @@ class AliyunImage:
         base_url: str = "https://dashscope.aliyuncs.com/api/v1",
         logger: Any | None = None,
         request_timeout_seconds: int = 20,
-        default_size: str = "1024*1024",
+        default_size: str = "2048*2048",
         model_size_overrides: dict[str, str] | None = None,
         negative_prompt: str = "",
         prompt_extend: bool = True,
@@ -54,7 +67,7 @@ class AliyunImage:
         image_input_mode: str = "auto",
         async_poll_interval_seconds: float = 5.0,
         kling_aspect_ratio: str = "1:1",
-        kling_resolution: str = "1k",
+        kling_resolution: str = "auto",
         kling_result_type: str = "single",
         kling_series_amount: int = 4,
         qwen_extra_parameters: dict[str, Any] | None = None,
@@ -70,10 +83,10 @@ class AliyunImage:
         self.logger = logger
         self.request_timeout_seconds = max(int(request_timeout_seconds), 1)
         self.image_input_mode = image_input_mode.strip().lower()
-        self.async_poll_interval_seconds = max(
-            float(async_poll_interval_seconds),
-            0.0,
-        )
+        interval = float(async_poll_interval_seconds)
+        if not math.isfinite(interval):
+            raise ValueError("百炼异步轮询间隔须为有限秒数")
+        self.async_poll_interval_seconds = max(interval, 0.25)
         self.request_options = AliyunRequestOptions(
             default_size=default_size.strip(),
             model_size_overrides={
@@ -108,7 +121,7 @@ class AliyunImage:
 
         normalized_url = base_url.strip().rstrip("/")
         parsed_url = urlsplit(normalized_url)
-        if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+        if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username is not None:
             raise ValueError("阿里云 DashScope Base URL 必须是有效的 HTTP(S) 地址")
         if parsed_url.query or parsed_url.fragment:
             raise ValueError("阿里云 DashScope Base URL 不能包含查询参数或片段")
@@ -143,8 +156,7 @@ class AliyunImage:
             [],
             n,
         )
-        response = await self._execute_request(normalized_model, payload)
-        return await self._extract_images(response, normalized_model)
+        return await self._execute_request(normalized_model, payload)
 
     async def edit_images(
         self,
@@ -195,8 +207,37 @@ class AliyunImage:
             image_values,
             n,
         )
-        response = await self._execute_request(normalized_model, payload)
-        return await self._extract_images(response, normalized_model)
+        return await self._execute_request(normalized_model, payload)
+
+    @staticmethod
+    def _validate_source_images(model: str, images: list[bytes]) -> None:
+        """根据真实文件格式检查参考图，避免提交上游明确不支持的图片。"""
+
+        family = resolve_aliyun_model_profile(model).family
+        name = model.casefold()
+        v4 = "kling-v4-" in name
+        if family == "vidu" and sum(map(len, images)) > 50 * 1024 * 1024:
+            raise ValueError("Vidu 参考图合计不能超过 50 MB")
+        for index, raw in enumerate(images, 1):
+            if family == "qwen" and len(raw) > 10 * 1024 * 1024:
+                raise ValueError(f"千问第 {index} 张参考图不能超过 10 MB")
+            with Image.open(BytesIO(raw)) as source:
+                short, long = sorted(source.size)
+                if family == "qwen" and name.startswith(("qwen-image-2.1", "qwen-image-3.0")):
+                    if long > 8000 or long > short * 10:
+                        raise ValueError(f"千问第 {index} 张参考图最长边不能超过 8000，长短边比不能超过 10:1")
+                elif family == "kling":
+                    if source.format not in {"JPEG", "PNG"}:
+                        raise ValueError(f"可灵第 {index} 张参考图仅支持 JPEG 或 PNG")
+                    if not v4 and ("A" in source.getbands() or "transparency" in source.info):
+                        raise ValueError(f"可灵 V3 第 {index} 张参考图不支持透明通道")
+                    if short < 300 or (not v4 and long > 8000) or long * 2 > short * 5:
+                        raise ValueError(f"可灵第 {index} 张参考图尺寸不符合要求，短边至少 300，长短边比最多 2.5:1，V3 最长边 8000")
+                    limit = 30 if v4 else 10
+                    if len(raw) > limit * 1024 * 1024:
+                        raise ValueError(f"可灵第 {index} 张参考图不能超过 {limit} MB")
+                elif family == "vidu" and (source.format not in {"JPEG", "PNG", "WEBP"} or long > short * 4):
+                    raise ValueError(f"Vidu 第 {index} 张参考图仅支持 JPEG、PNG 或 WebP，长短边比不能超过 4:1")
 
     def _build_image_values(
         self,
@@ -208,6 +249,7 @@ class AliyunImage:
         """构造上游图片值，URL 模式不允许退回 Base64。"""
 
         if input_mode == "base64":
+            self._validate_source_images(model, image_bytes_list)
             image_values: list[str] = []
             for image_bytes in image_bytes_list:
                 mime_type = detect_mime_type(image_bytes)
@@ -220,9 +262,10 @@ class AliyunImage:
         normalized_urls: list[str] = []
         for image_url in image_urls:
             parsed_url = urlsplit(image_url.strip())
-            if parsed_url.scheme not in {"http", "https"} or not parsed_url.netloc:
+            if parsed_url.scheme not in {"http", "https"} or not parsed_url.hostname or parsed_url.username is not None:
                 raise ValueError(f"阿里云模型 {model} 需要适配器提供每张源图的 HTTP(S) URL")
             normalized_urls.append(image_url.strip())
+        self._validate_source_images(model, image_bytes_list)
         return normalized_urls
 
     def _build_payload(
@@ -238,12 +281,25 @@ class AliyunImage:
         profile = resolve_aliyun_model_profile(model)
         if self.request_options.negative_prompt and not supports_aliyun_negative_prompt(model):
             prompt += f"\nNegative prompt: {self.request_options.negative_prompt}"
+        validate_aliyun_prompt(profile, prompt)
         text_content = {"text": prompt}
         image_content = [{"image": image_value} for image_value in image_values]
         if profile.family in {"kling", "vidu"}:
             content = [text_content, *image_content]
         else:
             content = [*image_content, text_content]
+        parameters = build_aliyun_parameters(model, task_type, n, self.request_options)
+        check_requested_size(parameters.get("size"))
+        if profile.family == "vidu" and parameters.get("size") not in (None, "auto"):
+            width, height = map(int, parameters["size"].split("*"))
+            if width * height * parameters["n"] > MAX_RESULT_PIXELS:
+                raise ValueError(f"Vidu 单次输出总像素不能超过 {MAX_RESULT_PIXELS}，请降低尺寸或图片张数")
+        if (
+            profile.family == "vidu"
+            and parameters.get("resolution") == "4K"
+            and parameters.get("aspect_ratio") in ("4:1", "1:4", "1:8", "8:1")
+        ):
+            raise ValueError("Vidu 4K 超宽或超长画幅会超过插件支持的 8192 像素边长，请改用 2K")
         return {
             "model": model,
             "input": {
@@ -254,33 +310,72 @@ class AliyunImage:
                     }
                 ]
             },
-            "parameters": build_aliyun_parameters(
-                model,
-                task_type,
-                n,
-                self.request_options,
-            ),
+            "parameters": parameters,
         }
 
     async def _execute_request(
         self,
         model: str,
         payload: dict[str, Any],
-    ) -> dict[str, Any]:
-        """按模型协议执行同步请求或异步提交与轮询。"""
+    ) -> list[bytes]:
+        """生成后仅查询和读取已受理的结果，保留异步远端任务 ID。"""
 
+        if reason := aliyun_model_availability_error(model, self.base_url):
+            raise ValueError(reason)
         profile = resolve_aliyun_model_profile(model)
+        sources = [
+            item["image"]
+            for message in payload.get("input", {}).get("messages", [])
+            for item in message["content"]
+            if "image" in item
+        ]
+        source_urls = {value.partition("#")[0] for value in sources if value[:5].casefold() != "data:"}
+        mask = payload.get("parameters", {}).get("mask")
+        if isinstance(mask, dict) and isinstance(mask.get("image"), str):
+            source_urls.add(mask["image"].partition("#")[0])
         if profile.is_async:
             task_id = await self._submit_async_task(model, payload)
             async with submitted_task("阿里云", task_id):
-                return await self._poll_async_task(task_id, model)
+                response = await self._poll_async_task(task_id, model)
+                self._verify_source_count(response, model, len(sources))
+                return await self._extract_images(response, model, frozenset(source_urls))
 
         response = await self._post_json(
             self._build_url(self._SYNC_GENERATION_PATH),
             payload,
         )
         self._raise_for_business_error(response, model=model, operation="同步生成")
-        return response
+        self._verify_source_count(response, model, len(sources))
+        return await self._extract_images(response, model, frozenset(source_urls))
+
+    def _verify_source_count(self, response: dict[str, Any], model: str, expected: int) -> None:
+        """千问 3.0 和可灵 V4 的官方回执提供输入图数量。未返回计量时不推断。"""
+
+        name = model.casefold()
+        if not (name.startswith("qwen-image-3.0") or name == "kling/kling-v4-image-generation"):
+            return
+        usage = response.get("usage")
+        if not isinstance(usage, dict) or "input_image_count" not in usage:
+            return
+        count = usage["input_image_count"]
+        if isinstance(count, str) and re.fullmatch("[0-9]{1,3}", count):
+            count = int(count)
+        if type(count) is not int or count != expected:
+            actual = str(count) if type(count) is int else "无效"
+            raise ProviderResultError(
+                f"百炼回执的参考图数量为 {actual}，与提交的 {expected} 张不符，未发送图片或重新绘制"
+                f"（request_id={self._response_request_id(response) or 'unknown'}）"
+            )
+
+    @staticmethod
+    def _submitted_id(response: dict[str, Any]) -> str:
+        """只允许单个任务编号进入查询路径和异常信息。"""
+
+        output = response.get("output")
+        task_id = output.get("task_id") if isinstance(output, dict) else ""
+        if isinstance(task_id, str) and re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9._-]{0,255}", task_id.strip()):
+            return task_id.strip()
+        return ""
 
     async def _submit_async_task(
         self,
@@ -294,21 +389,25 @@ class AliyunImage:
             payload,
             extra_headers=self._ASYNC_HEADER,
         )
-        self._raise_for_business_error(response, model=model, operation="异步任务提交")
-        output = response.get("output")
-        task_id = output.get("task_id") if isinstance(output, dict) else ""
-        if not isinstance(task_id, str) or not task_id.strip():
+        task_id = self._submitted_id(response)
+        if not task_id:
+            self._raise_for_business_error(response, model=model, operation="异步任务提交")
             request_id = self._response_request_id(response)
-            raise RuntimeError(
-                f"阿里云模型 {model} 异步任务提交响应缺少 task_id（request_id={request_id or 'unknown'}）"
+            raise ProviderOutcomeUnknown(
+                f"阿里云模型 {model} 异步任务提交响应缺少有效 task_id（request_id={request_id or 'unknown'}）"
             )
+        async with submitted_task("阿里云", task_id):
+            self._raise_for_business_error(response, model=model, operation="异步任务提交")
+            status = self._sanitize_text(response["output"].get("task_status") or "").strip().upper()
+            if status in self._TERMINAL_FAILURE_STATES:
+                raise ProviderResultError(f"百炼提交回执已显示任务终止，状态 {status}")
         self._log_info(
             "阿里云异步任务已提交: model=%s task_id=%s request_id=%s",
             model,
             task_id,
             self._response_request_id(response) or "unknown",
         )
-        return task_id.strip()
+        return task_id
 
     async def _poll_async_task(
         self,
@@ -326,8 +425,10 @@ class AliyunImage:
             )
             output = response.get("output")
             status_value = output.get("task_status") if isinstance(output, dict) else ""
-            status = str(status_value or "").strip().upper()
+            status = self._sanitize_text(status_value or "").strip().upper()
             request_id = self._response_request_id(response)
+            if isinstance(output, dict) and "task_id" in output and self._submitted_id(response) != task_id:
+                raise ProviderOutcomeUnknown("查询返回的任务 ID 与已提交任务不符，无法确认图片归属")
 
             if status != previous_status:
                 self._log_debug(
@@ -341,8 +442,6 @@ class AliyunImage:
                 )
                 previous_status = status
 
-            if status == "SUCCEEDED":
-                return response
             if status in self._TERMINAL_FAILURE_STATES:
                 code, message, request_id = self._extract_error_fields(response)
                 if code == "unknown":
@@ -350,7 +449,7 @@ class AliyunImage:
                 if message == "未知错误":
                     message = "异步任务未成功完成"
                 error = ProviderRequestError(
-                    400,
+                    200,
                     code,
                     f"阿里云模型 {model} 异步任务 {task_id} 终止："
                     f"status={status}, code={code}, message={message}, "
@@ -362,18 +461,16 @@ class AliyunImage:
                     error.request_id = request_id
                     raise error
                 raise ProviderResultError(str(error))
+            self._raise_for_business_error(response, model=model, operation="异步任务查询")
+            if status == "SUCCEEDED":
+                return response
             if not status:
-                self._raise_for_business_error(
-                    response,
-                    model=model,
-                    operation="异步任务查询",
-                )
-                raise RuntimeError(
+                raise ProviderOutcomeUnknown(
                     f"阿里云模型 {model} 异步任务 {task_id} 查询响应缺少 "
                     f"task_status（request_id={request_id or 'unknown'}）"
                 )
             if status not in {"PENDING", "RUNNING"}:
-                raise RuntimeError(
+                raise ProviderOutcomeUnknown(
                     f"阿里云模型 {model} 异步任务 {task_id} 返回未知状态 "
                     f"{status}（request_id={request_id or 'unknown'}）"
                 )
@@ -428,11 +525,17 @@ class AliyunImage:
             timeout=timeout,
             **self.proxy_settings.aiohttp_session_kwargs(),
         ) as session:
+            encoded = None
+            if method == "POST":
+                if payload is None:
+                    raise ValueError("阿里云生成请求缺少请求体")
+                encoded = await encode_json_body(payload)
+                validate_submission()
             async with session.request(
                 method,
                 url,
                 headers=self._build_headers(extra_headers),
-                json=payload,
+                data=encoded,
                 allow_redirects=False,
                 **self.proxy_settings.aiohttp_request_kwargs(),
             ) as response:
@@ -440,7 +543,7 @@ class AliyunImage:
                 duration = time.monotonic() - started_at
                 try:
                     response_json = await asyncio.to_thread(json.loads, response_text)
-                except json.JSONDecodeError as exc:
+                except (ValueError, RecursionError) as exc:
                     self._log_error(
                         "阿里云图片接口返回非 JSON: method=%s status=%s duration=%.2fs url=%s response_length=%s",
                         method,
@@ -449,12 +552,12 @@ class AliyunImage:
                         self._sanitize_url(url),
                         len(response_text),
                     )
-                    raise RuntimeError(
-                        f"阿里云图片接口返回非 JSON 响应：status={response.status}, duration={duration:.2f}s"
-                    ) from exc
+                    if response.status != 200:
+                        raise provider_response_error(response.status, "", self.api_key, "百炼图片接口返回非 JSON 响应") from exc
+                    raise ProviderResultError("阿里云图片接口返回非 JSON 响应，未重新生成") from exc
 
                 if not isinstance(response_json, dict):
-                    raise RuntimeError("阿里云图片接口响应必须为 JSON 对象")
+                    raise ProviderResultError("阿里云图片接口响应必须为 JSON 对象")
                 if response.status != 200:
                     code, message, request_id = self._extract_error_fields(response_json)
                     self._log_error(
@@ -468,8 +571,24 @@ class AliyunImage:
                         message,
                         request_id,
                     )
-                    error = provider_response_error(response.status, response_json, self.api_key, "aliyun 图片接口拒绝")
-                    if method.upper() != "POST":
+                    error = provider_response_error(
+                        response.status, {"code": code, "message": message}, self.api_key,
+                        f"阿里云图片接口拒绝 request_id={request_id}",
+                    )
+                    output = response_json.get("output")
+                    if not error.rejected and (
+                        has_generation_receipt(response_json) or isinstance(output, dict) and output.get("choices")
+                    ):
+                        error.retryable = error.allow_fallback = False
+                        error.outcome_unknown = True
+                    task_id = self._submitted_id(response_json)
+                    if task_id and not error.rejected:
+                        raise ProviderSubmittedError("阿里云", task_id, str(error), outcome_unknown=True)
+                    if task_id:
+                        error.remote_task_id = task_id
+                    if method.upper() != "POST" and not error.rejected:
+                        if error.outcome_unknown:
+                            raise ProviderOutcomeUnknown(str(error))
                         raise ProviderResultError(f"已提交任务的查询失败，未重新生成：{error}")
                     raise error
                 return response_json
@@ -483,7 +602,9 @@ class AliyunImage:
     ) -> None:
         """将百炼业务错误转换为包含追踪信息的安全异常。"""
 
-        if not response.get("code"):
+        output = response.get("output")
+        nested_code = output.get("code") if isinstance(output, dict) else None
+        if not response.get("error") and all(code in (None, 0, "", "0") for code in (response.get("code"), nested_code)):
             return
         code, message, request_id = self._extract_error_fields(response)
         self._log_error(
@@ -494,11 +615,11 @@ class AliyunImage:
             message,
             request_id,
         )
-        error = provider_response_error(
-            400, response, self.api_key, f"阿里云模型 {model} {operation}失败 request_id={request_id}"
+        error = ProviderRequestError(
+            200, code, f"阿里云模型 {model} {operation}失败 code={code}, message={message}, request_id={request_id}"
         )
-        if operation == "异步任务查询" and not error.rejected:
-            raise ProviderResultError(str(error))
+        error.remote_task_id = self._submitted_id(response)
+        error.request_id = request_id
         raise error
 
     def _extract_error_fields(
@@ -507,37 +628,25 @@ class AliyunImage:
     ) -> tuple[str, str, str]:
         output = response.get("output")
         output = output if isinstance(output, dict) else {}
-        code = self._sanitize_text(output.get("code") or response.get("code") or "unknown")
-        message = self._sanitize_text(output.get("message") or response.get("message") or "未知错误")
+        error = response.get("error")
+        error = error if isinstance(error, dict) else {}
+        code = next(
+            (value for value in (output.get("code"), response.get("code"), error.get("code"), error.get("type"))
+             if value not in (None, 0, "", "0")), "unknown",
+        )
+        code = self._sanitize_text(code)
+        message = self._sanitize_text(output.get("message") or response.get("message") or error.get("message") or "未知错误")
         request_id = self._response_request_id(response) or "unknown"
         return code, message, request_id
 
-    @staticmethod
-    def _response_request_id(response: dict[str, Any]) -> str:
+    def _response_request_id(self, response: dict[str, Any]) -> str:
         request_id = response.get("request_id")
-        return str(request_id).strip() if request_id is not None else ""
+        return self._sanitize_text(request_id).strip() if request_id is not None else ""
 
     def _sanitize_text(self, value: Any) -> str:
         """移除错误文本中的密钥、Base64 和 URL 查询参数。"""
 
-        text = str(value or "")
-        if self.api_key:
-            text = text.replace(self.api_key, "[REDACTED]")
-        text = re.sub(
-            r"data:image/[^;\s]+;base64,[A-Za-z0-9+/=_-]+",
-            "[BASE64_REDACTED]",
-            text,
-            flags=re.IGNORECASE,
-        )
-        text = re.sub(
-            r"Authorization\s*[:=]\s*Bearer\s+\S+",
-            "Authorization=[REDACTED]",
-            text,
-            flags=re.IGNORECASE,
-        )
-        for url in re.findall(r"https?://[^\s\"'<>]+", text):
-            text = text.replace(url, self._sanitize_url(url))
-        return text[:500]
+        return sanitize_provider_text(value, self.api_key)
 
     @staticmethod
     def _sanitize_url(url: str) -> str:
@@ -550,10 +659,14 @@ class AliyunImage:
         self,
         response: dict[str, Any],
         model: str = "",
+        source_urls: FrozenSet[str] = frozenset(),
     ) -> list[bytes]:
         """从同步或异步响应中提取并下载生成图片。"""
 
         output = response.get("output")
+        require_final_result(response, "百炼")
+        if isinstance(output, dict):
+            require_final_result(output, "百炼")
         choices = output.get("choices") if isinstance(output, dict) else None
         if not isinstance(choices, list):
             request_id = self._response_request_id(response)
@@ -562,28 +675,66 @@ class AliyunImage:
                 model or "unknown",
                 request_id or "unknown",
             )
-            raise RuntimeError(
+            raise ProviderResultError(
                 f"阿里云模型 {model or 'unknown'} 响应缺少 output.choices（request_id={request_id or 'unknown'}）"
             )
 
+        prefer_watermark = model.casefold().startswith("kling/") and self.request_options.kling_extra_parameters.get(
+            "watermark", self.request_options.watermark
+        )
         image_urls: list[str] = []
+        seen: Set[str] = set(source_urls)
         for choice in choices:
-            if not isinstance(choice, dict):
+            if not isinstance(choice, dict) or non_result_item(choice):
                 continue
+            require_final_result(choice, "百炼")
             message = choice.get("message")
-            content = message.get("content") if isinstance(message, dict) else None
+            if not isinstance(message, dict) or message.get("role", "assistant") != "assistant" or non_result_item(message):
+                continue
+            require_final_result(message, "百炼")
+            content = message.get("content")
             if not isinstance(content, list):
                 continue
             for item in content:
-                image_url = item.get("image") if isinstance(item, dict) else None
+                if not isinstance(item, dict) or non_result_item(item):
+                    continue
+                require_final_result(item, "百炼")
+                image_url = (item.get("watermark_image") if prefer_watermark else None) or item.get("image")
                 if isinstance(image_url, str) and image_url.strip():
-                    image_urls.append(image_url.strip())
+                    value = image_url.strip()
+                    if value[:5].casefold() != "data:":
+                        location = value.partition("#")[0]
+                        if location in seen:
+                            continue
+                        seen.add(location)
+                    image_urls.append(value)
         if not image_urls:
             request_id = self._response_request_id(response)
-            raise RuntimeError(
+            raise ProviderResultError(
                 f"阿里云模型 {model or 'unknown'} 响应中没有可用图片（request_id={request_id or 'unknown'}）"
             )
-        return [await self._download_image(image_url) for image_url in image_urls]
+        usage = response.get("usage")
+        if isinstance(usage, dict) and usage.get("output_image_count", usage.get("image_count")) in (0, "0"):
+            raise ProviderResultError("百炼回执显示成功生成 0 张图片，未重新生成")
+        results: list[bytes] = []
+        for value in image_urls:
+            if value[:5].lower() == "data:":
+                results.append(await asyncio.to_thread(self._decode_data_url, value))
+            else:
+                results.append(await self._download_image(value))
+        return results
+
+    @staticmethod
+    def _decode_data_url(value: str) -> bytes:
+        """千问同步 b64_json 的 image 字段是 Data URL，无需再向外请求。"""
+
+        prefix, _, encoded = value.partition(",")
+        if not encoded or not re.fullmatch(r"data:image/[a-z0-9.+-]+;base64", prefix, re.IGNORECASE):
+            raise ProviderResultError("阿里云返回的图片 Data URL 格式无效，未重新生成")
+        try:
+            return validate_image_bytes(decode_result_base64(encoded, validate=True))
+        except (OSError, ValueError) as exc:
+            raise ProviderResultError(f"阿里云返回的 Base64 图片无效（{type(exc).__name__}），未重新生成") from None
 
     async def _download_image(self, url: str) -> bytes:
         """下载生成图片，日志中不记录签名查询参数。"""

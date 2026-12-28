@@ -80,6 +80,16 @@ def test_openai_and_agnes_model_discovery_is_read_only(unused_tcp_port):
     asyncio.run(run())
 
 
+def test_google_discovery_matches_generation_defaults_and_image_aliases():
+    default = "https://generativelanguage.googleapis.com/v1beta/models"
+    assert discovery._endpoint("google", {"base_url": ""}) == default
+    assert discovery._endpoint("google", {"base_url": default.removesuffix("/models")}) == default
+    rows = discovery._models("google", [{"name": "models/nano-banana-pro"}, {"name": "models/nai-diffusion-4"}], "key")
+    assert all(row["image_candidate"] for row in rows)
+    with pytest.raises(ValueError, match="模型 ID"):
+        discovery._models("google", [{"name": "models/"}], "key")
+
+
 def test_google_discovery_preserves_pagination_and_header_auth(unused_tcp_port):
     async def run():
         seen = []
@@ -110,8 +120,9 @@ def test_aliyun_discovery_keeps_workspace_and_supported_image_families(unused_tc
             assert request.path == "/workspace/api/v1/models" and request.query["capabilities"] == "IG"
             page = int(request.query["page_no"])
             pages.append(page)
-            rows = [{"model": "qwen-image-3.0"}, {"model": "wan-image"}] if page == 1 else [{"model": "z-image-turbo"}]
-            return web.json_response({"output": {"models": rows, "total": 3}})
+            rows = ([{"model": "qwen-image-3.0"}, {"model": "wan-image"}] if page == 1 else
+                    [{"model": "z-image-turbo"}, {"model": "kling/kling-v4-long-image-generation"}])
+            return web.json_response({"output": {"models": rows, "total": 4}})
 
         async with server(handler, unused_tcp_port) as base:
             result = await discovery.fetch_models(
@@ -175,8 +186,8 @@ def test_agnes_generates_and_edits_on_same_endpoint_without_dropping_images(unus
         for payload in seen:
             assert payload["size"] == "2K" and payload["ratio"] == "16:9"
             assert "response_format" not in payload and "image" not in payload and "tags" not in payload
-            assert payload["extra_body"]["response_format"] == "b64_json"
-        assert "image" not in seen[0]["extra_body"]
+        assert seen[0]["return_base64"] is True and "extra_body" not in seen[0]
+        assert "return_base64" not in seen[1] and seen[1]["extra_body"]["response_format"] == "b64_json"
         assert len(seen[1]["extra_body"]["image"]) == 2
         assert all(value.startswith("data:image/png;base64,") for value in seen[1]["extra_body"]["image"])
 

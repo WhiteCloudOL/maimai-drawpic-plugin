@@ -1,10 +1,13 @@
 """火山引擎模型路由与官方图片接口验证测试。"""
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
+from PIL import Image
 
 import asyncio
 import base64
+import pytest
 import sys
 import types
 
@@ -17,14 +20,15 @@ if _PKG_NAME not in sys.modules:
     sys.modules[_PKG_NAME] = pkg
 
 from maimai_drawpic_pkg.src.maimai_drawpic.application.routing import ProviderRouter  # noqa: E402
+from maimai_drawpic_pkg.src.maimai_drawpic.domain.models.volcengine_profiles import volcengine_model_availability_error  # noqa: E402
 from maimai_drawpic_pkg.src.maimai_drawpic.infrastructure.providers.volcengine import VolcengineImage  # noqa: E402
 
 
-_MINIMAL_PNG = (
-    b"\x89PNG\r\n\x1a\n"
-    b"\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4"
-    b"\x89\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
-)
+def _source_png(side: int = 32, mode: str = "RGBA") -> bytes:
+    buffer = BytesIO()
+    with Image.new(mode, (side, side)) as image:
+        image.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 class _FakeLogger:
@@ -46,7 +50,7 @@ class _FakeLogger:
 class _StubVolcConfig:
     enabled = True
     api_key = "test-key"
-    base_url = "https://ark.cn-beijing.volces.com/api/v3"
+    base_url = "https://private.example/api/v3"
     models = [
         "doubao-seedream-3-0-t2i-250415",
         "doubao-seededit-3-0-i2i-250628",
@@ -79,6 +83,9 @@ class _StubGeneralConfig:
 
 
 class _StubConfig:
+    class comfyui:
+        enabled = False
+
     class minimax:
         enabled = False
         models = []
@@ -273,17 +280,19 @@ def test_config_migration_legacy_models() -> None:
     print("[OK] config migration: grouped model fields -> models")
 
 
-def test_default_models_cover_seedream_5_image_variants() -> None:
-    """默认模型列表覆盖用户要求的 Seedream 5 图片模型。"""
+def test_default_models_cover_seedream_variants() -> None:
+    """新实例提供 Flash、Pro、组图 4.0 和 5.5，旧实例保留已保存模型。"""
 
     from maimai_drawpic_pkg.src.maimai_drawpic.domain.configuration.models import VolcengineModelConfig
 
     assert VolcengineModelConfig().models == [
         "doubao-seedream-5-0-flash-260915",
         "doubao-seedream-5-0-pro-260628",
-        "doubao-seedream-5-0-260128",
+        "doubao-seedream-4-0-260415",
+        "doubao-seedream-5-5-261028",
     ]
-    print("[OK] volcengine defaults: Seedream 5 flash/pro/lite images")
+    old = ["doubao-seedream-5-0-260128"]
+    assert VolcengineModelConfig(models=old).models == old
 
 
 def test_official_payload_omits_openai_n_and_normalizes_size() -> None:
@@ -317,6 +326,13 @@ def test_configurable_base_url_supports_plan_and_direct_endpoints() -> None:
     )._resolve_endpoint_url(model) == (
         "https://ark.cn-beijing.volces.com/api/plan/v3/images/generations"
     )
+    assert _build_provider(base_url="https://ark.cn-beijing.volces.com")._resolve_endpoint_url(model) == (
+        "https://ark.cn-beijing.volces.com/api/v3/images/generations"
+    )
+    for override in ("/api/plan/v3", "api/plan/v3/", "https://ark.cn-beijing.volces.com/api/plan/v3"):
+        assert _build_provider(model_endpoint_overrides={model: override})._resolve_endpoint_url(model) == (
+            "https://ark.cn-beijing.volces.com/api/plan/v3/images/generations"
+        )
     full_endpoint = "https://gateway.example/v1/images/generations"
     assert _build_provider(base_url=full_endpoint)._resolve_endpoint_url(model) == full_endpoint
     overridden = _build_provider(
@@ -327,6 +343,38 @@ def test_configurable_base_url_supports_plan_and_direct_endpoints() -> None:
         "https://gateway.example/custom/images/generations"
     )
     print("[OK] volcengine endpoint: 支持直调、Agent Plan、完整地址和模型覆盖")
+
+
+@pytest.mark.parametrize(("name", "family"), [
+    ("doubao-seedream-5.5", "seedream_5_5"),
+    ("doubao-seedream-5.0-pro", "seedream_5_pro"),
+    ("doubao-seedream-5.0-flash", "seedream_5_flash"),
+    ("doubao-seedream-4-0-20260415", "seedream_4_0"),
+    ("doubao-seedream-4-0-260415", "seedream_4_0"),
+])
+def test_plan_and_pay_as_you_go_aliases_preserve_id(name: str, family: str) -> None:
+    provider = _build_provider(web_search_enabled=True)
+    assert provider._resolve_model_family(name) == family
+    payload = provider._build_payload("人物", name, n=1, source_image_count=1)
+    assert payload["model"] == name and "tools" not in payload
+    if family != "seedream_4_0":
+        with pytest.raises(ValueError, match="最多支持 10"):
+            provider._build_payload("人物", name, n=1, source_image_count=11)
+        with pytest.raises(ValueError, match="不支持组图"):
+            provider._build_payload("人物", name, n=2, source_image_count=1)
+
+
+def test_retired_volcengine_id_checks_effective_endpoint_before_submitting() -> None:
+    retired = "doubao-seedream-5-0-lite-260128"
+    official = "https://ark.cn-beijing.volces.com/api/v3"
+    custom = "https://private.example/api/v3/images/generations"
+    assert "下线" in volcengine_model_availability_error(retired, official)
+    assert "下线" in volcengine_model_availability_error(retired, official, "/custom/images/generations")
+    assert "下线" in volcengine_model_availability_error(retired, custom, official)
+    assert not volcengine_model_availability_error(retired, official, custom)
+    assert not volcengine_model_availability_error(retired, custom)
+    assert not volcengine_model_availability_error("doubao-seedream-4-0-250828", official)
+    assert not volcengine_model_availability_error("doubao-seedream-4-0-20260415", official)
 
 
 def test_model_specific_parameters_are_filtered() -> None:
@@ -402,7 +450,7 @@ def test_multi_image_edit_uses_single_official_request() -> None:
         provider.edit_images(
             "merge",
             "doubao-seedream-5-0-flash-260915",
-            [_MINIMAL_PNG, _MINIMAL_PNG],
+            [_source_png(), _source_png()],
         )
     )
     assert images == [b"generated-image"]
@@ -418,12 +466,12 @@ def test_multi_image_edit_uses_single_official_request() -> None:
 
 
 def test_advanced_edit_parameters_are_validated() -> None:
-    """透明通道与图层拆分只在支持的单图编辑场景发送。"""
+    """图层拆分和透明通道各自有效，但方舟禁止同时指定两者。"""
 
     provider = _build_provider(
         output_format="png",
         background="transparent",
-        layer_decomposition=True,
+        default_size="2K",
     )
     payload = provider._build_payload(
         prompt="split",
@@ -432,7 +480,14 @@ def test_advanced_edit_parameters_are_validated() -> None:
         source_image_count=1,
     )
     assert payload["background"] == "transparent"
-    assert payload["layer_decomposition"] is True
+    assert "layer_decomposition" not in payload
+    provider.layer_decomposition = True
+    with pytest.raises(ValueError, match="背景模式"):
+        provider._build_payload("split", "doubao-seedream-5-0-pro-260628", 1, source_image_count=1)
+    provider.background = ""
+    assert provider._build_payload(
+        "split", "doubao-seedream-5-0-pro-260628", 1, source_image_count=1,
+    )["layer_decomposition"] is True
 
     try:
         provider._build_payload(
@@ -448,11 +503,71 @@ def test_advanced_edit_parameters_are_validated() -> None:
     print("[OK] volcengine edit: 透明通道和图层拆分参数校验")
 
 
+@pytest.mark.parametrize(("model", "invalid", "valid"), [
+    ("doubao-seedream-5-5-261028", "4K", "2880×2880"),
+    ("doubao-seedream-5-0-flash-260915", "2880x2880", "1.5K"),
+    ("doubao-seedream-5-0-pro-260628", "512x512", "1280x720"),
+    ("doubao-seedream-4-0-260415", "1.5K", "4K"),
+])
+def test_volcengine_dimension_limits(model: str, invalid: str, valid: str) -> None:
+    with pytest.raises(ValueError, match="火山引擎"):
+        _build_provider(default_size=invalid)._build_payload("a", model, 1, source_image_count=0)
+    result = _build_provider(default_size=valid)._build_payload("a", model, 1, source_image_count=0)
+    assert result["size"] == valid.replace("×", "x")
+
+
+def test_seedream_55_alpha_and_layers_follow_model_capabilities() -> None:
+    model = "doubao-seedream-5-5-261028"
+    extra = {"optimize_prompt_options": {"mode": "fast"}}
+    provider = _build_provider(
+        default_size="2K", background="transparent", output_format="", web_search_enabled=True,
+        sequential_image_generation="auto", extra_parameters=extra,
+    )
+    for references in (0, 2, 10):
+        payload = provider._build_payload("a", model, 1, source_image_count=references)
+        assert payload["background"] == "transparent" and payload["output_format"] == "png"
+        assert payload["optimize_prompt_options"] == {"mode": "standard"}
+        assert not {"sequential_image_generation", "seed", "tools", "guidance_scale"}.intersection(payload)
+    assert extra["optimize_prompt_options"]["mode"] == "fast"
+    assert provider._build_payload(
+        "a", "doubao-seedream-5-0-pro-260628", 1, source_image_count=1,
+    )["optimize_prompt_options"]["mode"] == "fast"
+    provider.background = ""
+    provider.layer_decomposition = True
+    payload = provider._build_payload("a", model, 1, source_image_count=1)
+    assert payload["layer_decomposition_options"] == {"max_images": 16}
+    provider.extra_parameters = {"layer_decomposition_options": {"max_images": 35}}
+    with pytest.raises(ValueError, match="最多输出 16 张"):
+        provider._build_payload("a", model, 1, source_image_count=1)
+
+
+def test_seedream_reference_dimensions_and_alpha_are_checked_before_http() -> None:
+    provider = _RecordingVolcengineImage(api_key="test", background="transparent")
+    model = "doubao-seedream-5-0-flash-260915"
+    with pytest.raises(ValueError, match="透明通道"):
+        asyncio.run(provider.edit_images("a", model, [_source_png(mode="RGB")]))
+    with BytesIO() as buffer, Image.new("RGBA", (32, 32)) as image:
+        image.save(buffer, format="TIFF")
+        with pytest.raises(ValueError, match="PNG"):
+            asyncio.run(provider.edit_images("a", model, [buffer.getvalue()]))
+    with pytest.raises(ValueError, match="14 像素"):
+        asyncio.run(provider.edit_images("a", model, [_source_png(14)]))
+    assert not provider.requests
+    assert asyncio.run(provider.edit_images("a", model, [_source_png()])) == [b"generated-image"]
+    assert provider.requests[0]["output_format"] == "png"
+    provider.background = ""
+    provider.layer_decomposition = True
+    with pytest.raises(ValueError, match="至少 262144"):
+        asyncio.run(provider.edit_images("a", model, [_source_png()]))
+    assert len(provider.requests) == 1
+
+
 def test_reference_image_limits_are_model_aware() -> None:
     """官方模型在请求前校验参考图上限，自定义 Endpoint 保持兼容。"""
 
     provider = _build_provider()
     for model, maximum in (
+        ("doubao-seedream-5-5-261028", 10),
         ("doubao-seedream-5-0-pro-260628", 10),
         ("doubao-seedream-5-0-flash-260915", 10),
         ("doubao-seedream-5-0-260128", 14),
@@ -509,6 +624,28 @@ def test_partial_series_errors_keep_successful_images() -> None:
     print("[OK] volcengine response: 保留部分成功并暴露单图错误")
 
 
+@pytest.mark.parametrize("parameters", [
+    {"response_format": "stream"},
+    {"output_format": "gif"},
+    {"watermark": "false"},
+    {"layer_decomposition": "true"},
+    {"optimize_prompt_options": {"mode": "unsupported"}},
+    {"safety_identifier": "x" * 65},
+])
+def test_volcengine_rejects_invalid_extension_types(parameters: dict) -> None:
+    with pytest.raises(ValueError, match="火山引擎"):
+        _build_provider(extra_parameters=parameters)._build_payload(
+            "海边", "doubao-seedream-5-5-261028", 1, source_image_count=1,
+        )
+
+
+def test_volcengine_keeps_rejection_for_series_without_a_result() -> None:
+    provider = _build_provider()
+    with pytest.raises(RuntimeError) as error:
+        asyncio.run(provider._extract_images({"data": [{"error": {"code": "OutputImageSensitiveContentDetected"}}]}))
+    assert error.value.rejected and not error.value.retryable and not error.value.allow_fallback
+
+
 def test_empty_top_level_error_is_not_a_failure() -> None:
     """部分兼容网关会在成功响应附带空 error 对象，不应误判为失败。"""
 
@@ -528,7 +665,7 @@ def main() -> None:
     test_i2i_supported_for_i2i_model()
     test_global_task_blacklist_is_applied()
     test_config_migration_legacy_models()
-    test_default_models_cover_seedream_5_image_variants()
+    test_default_models_cover_seedream_variants()
     test_official_payload_omits_openai_n_and_normalizes_size()
     test_configurable_base_url_supports_plan_and_direct_endpoints()
     test_model_specific_parameters_are_filtered()

@@ -8,6 +8,8 @@ from ...models.openai_profiles import OpenAICompatibilityMode, normalize_openai_
 
 from .common import NegativePromptConfig
 
+DEFAULT_OPENAI_MODEL = "gpt-image-2.6-flare"
+
 
 class OpenAICompatibleInstanceConfig(NegativePromptConfig):
     """OpenAI 兼容接口实例配置。"""
@@ -51,14 +53,14 @@ class OpenAICompatibleInstanceConfig(NegativePromptConfig):
         },
     )
     models: str = Field(
-        default="gpt-image-2.5",
+        default=DEFAULT_OPENAI_MODEL,
         description="该实例可用模型。WebUI 对象列表单项内只能填写单行文本，多个模型可用英文逗号、中文逗号或分号分隔；需要同一上游模型走多个中转时使用 显示名=上游模型名",
         json_schema_extra={
             "label": "模型列表",
             "input_type": "textarea",
             "x-widget": "textarea",
             "rows": 3,
-            "placeholder": "gpt-image-2.5, platform-gpt=gpt-image-2.5",
+            "placeholder": "gpt-image-2.6-flare, gpt-image-2.6-sunburst",
             "hint": "多个模型用逗号分隔。",
             "order": 4,
         },
@@ -102,7 +104,7 @@ class OpenAICompatibleInstanceConfig(NegativePromptConfig):
             "input_type": "textarea",
             "x-widget": "textarea",
             "rows": 3,
-            "placeholder": "gpt-image-2.5=1024x1024, gemini-image=1536x1024",
+            "placeholder": "gpt-image-2.6-flare=1024x1024, gpt-image-2.6-sunburst=1536x1024",
             "hint": "多项用逗号分隔。",
             "order": 8,
         },
@@ -120,7 +122,7 @@ class OpenAICompatibleInstanceConfig(NegativePromptConfig):
         description="OpenAI Images API 质量参数",
         json_schema_extra={
             "label": "质量",
-            "placeholder": "auto / low / medium / high",
+            "placeholder": "auto / low / medium / high / xhigh / max",
             "order": 10,
         },
     )
@@ -221,7 +223,7 @@ class OpenAIModelConfig(NegativePromptConfig):
         },
     )
     models: list[str] = Field(
-        default=["gpt-image-2.5"],
+        default=[DEFAULT_OPENAI_MODEL],
         description="OpenAI 可用图片模型列表",
         json_schema_extra={
             "label": "OpenAI 模型列表",
@@ -261,7 +263,7 @@ class OpenAIModelConfig(NegativePromptConfig):
         description="OpenAI Images API 质量参数。",
         json_schema_extra={
             "label": "质量",
-            "hint": "常见值：auto、low、medium、high、standard、hd；留空则不传",
+            "hint": "可选 auto、low、medium、high，部分模型还支持 xhigh、max。留空使用平台默认值。",
             "order": 6,
         },
     )
@@ -324,7 +326,7 @@ class OpenAIModelConfig(NegativePromptConfig):
         description="是否在调用 OpenAI 提供商前将提示词改写为英文。",
         json_schema_extra={
             "label": "英文提示词改写",
-            "hint": "开启后会调用 MaiBot replyer 模型，将非英文提示词改写为英文单词和 NovelAI 友好的英文标点。使用 NovelAI/StableDiffusion 兼容模型时必须开启，否则可能生图失败",
+            "hint": "使用所选改写模型将非英文提示词改为英文，适合偏好英文提示词的模型。",
             "order": 13,
         },
     )

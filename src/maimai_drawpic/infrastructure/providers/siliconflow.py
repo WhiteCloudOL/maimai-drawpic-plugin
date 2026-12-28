@@ -1,14 +1,21 @@
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, List, Set
 import aiohttp
 import asyncio
 import base64
 import time
 
+from ...domain.errors import ProviderResultError
+from ...domain.models.siliconflow_profiles import (
+    max_reference_images as siliconflow_max_reference_images,
+    siliconflow_capability_error,
+    validate_siliconflow_payload,
+)
 from ..media.collection import bounded_results, decode_result_base64
-from ..media.images import detect_mime_type
-from .requests import generation_submission
+from ..media.images import check_requested_size, detect_mime_type
+from .requests import encode_json_body, generation_submission, validate_submission
+from .responses import non_result_item, require_final_result
 from ..http import provider_response_error, sanitized_log_args
 from ..media.downloads import download_image
 from ..http import (
@@ -63,6 +70,8 @@ class SiliconFlowImage:
     async def generate_images(self, prompt: str, model: str, n: int = 1) -> list[bytes]:
         """调用硅基流动文生图接口。"""
 
+        if reason := siliconflow_capability_error(model, "draw"):
+            raise ValueError(reason)
         response = await self._post_json(
             url=f"{self._BASE_URL}/v1/images/generations",
             payload=self._build_payload(prompt=prompt, model=model, n=n),
@@ -70,19 +79,17 @@ class SiliconFlowImage:
         return await self._extract_images(response)
 
     async def edit_images(self, prompt: str, model: str, image_bytes_list: list[bytes], n: int = 1) -> list[bytes]:
-        """使用官方 image/image2/image3 字段提交模型支持的所有源图。"""
+        """按原顺序在 images 数组中一次性提交参考图。"""
 
+        if reason := siliconflow_capability_error(model, "edit_image"):
+            raise ValueError(reason)
         if not image_bytes_list:
             raise RuntimeError("没有可用于图生图的源图片")
         maximum = self.max_reference_images(model)
         if len(image_bytes_list) > maximum:
             raise ValueError(f"当前硅基流动模型最多支持 {maximum} 张源图片：{model}")
         payload = self._build_payload(prompt=prompt, model=model, n=n)
-        for index, data in enumerate(image_bytes_list):
-            mime_type = detect_mime_type(data)
-            encoded = await asyncio.to_thread(base64.b64encode, data)
-            key = "image" if index == 0 else f"image{index + 1}"
-            payload[key] = f"data:{mime_type};base64,{encoded.decode('ascii')}"
+        payload["images"] = await asyncio.to_thread(self._encode_images, image_bytes_list)
         response = await self._post_json(
             url=f"{self._BASE_URL}/v1/images/generations",
             payload=payload,
@@ -95,10 +102,15 @@ class SiliconFlowImage:
         return self.model_size_overrides.get(model.strip(), self.image_size)
 
     @staticmethod
-    def max_reference_images(model: str) -> int:
-        """当前官方接口仅 Qwen Image Edit 2509 支持三张源图。"""
+    def _encode_images(images: List[bytes]) -> List[Dict[str, str]]:
+        """在工作线程完成编码和大字符串拼接。"""
 
-        return 3 if model.strip().lower() == "qwen/qwen-image-edit-2509" else 1
+        return [
+            {"url": f"data:{detect_mime_type(data)};base64,{base64.b64encode(data).decode('ascii')}"}
+            for data in images
+        ]
+
+    max_reference_images = staticmethod(siliconflow_max_reference_images)
 
     def _build_payload(self, prompt: str, model: str, n: int, image_size_override: str | None = None) -> dict[str, Any]:
         """构建硅基流动图片生成请求体。"""
@@ -125,16 +137,17 @@ class SiliconFlowImage:
             payload["negative_prompt"] = self.negative_prompt
         payload.update(self.extra_parameters)
         payload.update({"model": model, "prompt": prompt})
-        # 已下线字段不能通过旧配置或扩展参数重新写回请求。
-        payload.pop("batch_size", None)
-        payload.pop("output_format", None)
-        payload.pop("n", None)
+        # 旧接口字段不再发送；源图仅由图生图入口填入，不能通过扩展参数绕过校验。
+        for key in ("batch_size", "output_format", "n", "image", "image2", "image3", "images", "image_url", "input_image"):
+            payload.pop(key, None)
         if normalized_model.startswith("qwen/qwen-image-edit"):
             payload.pop("image_size", None)
         if normalized_model != "kwai-kolors/kolors":
             payload.pop("guidance_scale", None)
-        if not normalized_model.startswith("qwen/qwen-image"):
+        if normalized_model not in {"qwen/qwen-image", "qwen/qwen-image-edit", "qwen/qwen-image-edit-2509"}:
             payload.pop("cfg", None)
+        validate_siliconflow_payload(payload)
+        check_requested_size(payload.get("image_size"))
         return payload
 
     def _build_headers(self) -> Dict[str, str]:
@@ -161,27 +174,38 @@ class SiliconFlowImage:
         start_time = time.time()
         timeout = aiohttp.ClientTimeout(total=self.request_timeout_seconds)
         async with aiohttp.ClientSession(timeout=timeout, **self.proxy_settings.aiohttp_session_kwargs()) as session:
+            encoded = await encode_json_body(payload)
+            validate_submission()
             async with session.post(
                 url,
                 headers=self._build_headers(),
-                json=payload,
+                data=encoded,
                 allow_redirects=False,
                 **self.proxy_settings.aiohttp_request_kwargs(),
             ) as response:
                 duration = time.time() - start_time
+                trace_id = sanitize_provider_text(response.headers.get("x-siliconcloud-trace-id", ""), self.api_key)
                 if response.status != 200:
                     raw_error = await read_response_text(response, max_bytes=64 * 1024)
                     error_text = sanitize_provider_text(raw_error, self.api_key)
                     self._log_error(
-                        "硅基流动图片接口失败: status=%s duration=%.2fs url=%s response_preview=%s",
+                        "硅基流动图片接口失败: status=%s duration=%.2fs url=%s request_id=%s response_preview=%s",
                         response.status,
                         duration,
                         url,
+                        trace_id,
                         error_text[:1200],
                     )
                     raise provider_response_error(response.status, raw_error, self.api_key, "siliconflow 图片接口拒绝")
                 response_json = await read_response_json(response)
-                self._log_debug("硅基流动接口成功: status=%s duration=%.2fs", response.status, duration)
+                if not isinstance(response_json, dict):
+                    raise ProviderResultError(f"硅基流动图片响应格式错误，缺少结果对象，request_id={trace_id}")
+                if response_json.get("error") or response_json.get("code") not in (None, 0, "0", 200, "200", ""):
+                    detail = {key: response_json[key] for key in ("error", "code", "message") if key in response_json}
+                    raise provider_response_error(
+                        response.status, detail, self.api_key, f"硅基流动图片接口返回错误 request_id={trace_id}"
+                    )
+                self._log_debug("硅基流动接口成功: status=%s duration=%.2fs request_id=%s", response.status, duration, trace_id)
                 return response_json
 
     @bounded_results
@@ -190,26 +214,30 @@ class SiliconFlowImage:
 
         data = response.get("images") or response.get("data")
         if not isinstance(data, list):
-            response_preview = sanitize_provider_text(response, self.api_key)
-            self._log_error("硅基流动响应解析失败: 未找到 images/data 列表，response_preview=%s", response_preview)
-            raise RuntimeError(f"硅基流动响应中未找到 images/data 字段，response_preview={response_preview}")
+            raise ProviderResultError("硅基流动响应中未找到图片列表，未重新生成")
 
+        require_final_result(response, "硅基流动")
         image_bytes_list: list[bytes] = []
+        seen: Set[str] = set()
         for item in data:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or non_result_item(item):
                 continue
+            if item.get("error"):
+                raise provider_response_error(200, {"error": item["error"]}, self.api_key, "硅基流动生成图片失败")
+            require_final_result(item, "硅基流动")
             image_base64 = item.get("b64_json")
             if isinstance(image_base64, str) and image_base64:
                 image_bytes_list.append(await asyncio.to_thread(decode_result_base64, image_base64))
                 continue
 
             image_url = item.get("url") or item.get("image_url") or item.get("image")
-            if isinstance(image_url, str) and image_url:
+            if isinstance(image_url, str) and image_url and image_url not in seen:
+                seen.add(image_url)
                 image_bytes_list.append(await self._download_image(image_url))
 
         if not image_bytes_list:
             self._log_error("硅基流动响应解析失败: images/data 存在但没有可用图片数据")
-            raise RuntimeError("硅基流动响应中没有可用图片数据")
+            raise ProviderResultError("硅基流动响应中没有可用图片数据")
         return image_bytes_list
 
     async def _download_image(self, url: str) -> bytes:

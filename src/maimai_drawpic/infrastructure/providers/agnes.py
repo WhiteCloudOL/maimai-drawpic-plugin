@@ -5,17 +5,20 @@ import asyncio
 
 from .openai import OpenaiImage
 from ..http import HttpProxySettings
-from ...domain.models.agnes_profiles import build_agnes_payload
+from ..media.images import check_requested_size
+from ...domain.models.agnes_profiles import DEFAULT_AGNES_BASE_URL, build_agnes_payload
 
 
 class AgnesImage(OpenaiImage):
     """通过官方生成端点执行 Agnes 文生图与多参考图编辑。"""
 
+    provider_label = "Agnes"
+
     def __init__(
         self,
         api_key: str,
         *,
-        base_url: str = "https://apihub.agnes-ai.com/v1",
+        base_url: str = DEFAULT_AGNES_BASE_URL,
         default_size: str = "1024x1024",
         ratio: str = "1:1",
         response_format: str = "b64_json",
@@ -28,7 +31,7 @@ class AgnesImage(OpenaiImage):
     ) -> None:
         super().__init__(
             api_key=api_key,
-            base_url=base_url,
+            base_url=base_url.strip() or DEFAULT_AGNES_BASE_URL,
             default_size=default_size,
             model_size_overrides=model_size_overrides,
             extra_parameters=extra_parameters,
@@ -51,8 +54,9 @@ class AgnesImage(OpenaiImage):
             images=images,
             n=n,
         )
+        check_requested_size(payload.get("size"))
         response = await self._post_json(self._build_api_url("images/generations"), payload)
-        return await self._extract_images(response)
+        return await self._extract_images_auto(response)
 
     async def generate_images(self, prompt: str, model: str, n: int = 1) -> List[bytes]:
         return await self._generate(prompt, model, n)

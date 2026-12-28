@@ -1,11 +1,11 @@
-"""MiniMax 官方图片模型及参数约束（核对于 2026-11-10）。"""
+"""MiniMax 官方图片模型及参数约束。"""
 
 from typing import Any, Dict
 from urllib.parse import urlsplit
 import re
 
 MINIMAX_MODELS = ("MiniMax-H3-Image", "MiniMax-H3-Image-Highspeed", "image-01", "image-01-live")
-MINIMAX_PRESET_HINT = "来源：MiniMax 官方图片 API 文档，核对于 2026-11-10；不是在线模型目录，不代表账号已开通或余额充足。"
+MINIMAX_PRESET_HINT = "预设来自 MiniMax 官方图片 API 文档，具体可用模型以账号权限为准。"
 H3_MODELS = frozenset(MINIMAX_MODELS[:2])
 LEGACY_RATIOS = {"1:1", "16:9", "4:3", "3:2", "2:3", "3:4", "9:16", "21:9"}
 
@@ -13,7 +13,7 @@ LEGACY_RATIOS = {"1:1", "16:9", "4:3", "3:2", "2:3", "3:4", "9:16", "21:9"}
 def normalize_minimax_base_url(value: str) -> str:
     base = value.strip().rstrip("/")
     parsed = urlsplit(base)
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
         raise ValueError("MiniMax base_url 必须是无账号、查询参数和片段的 HTTP(S) 基础地址")
     if not parsed.path:
         base += "/v1"

@@ -90,7 +90,7 @@ class ZhipuModelConfig(NegativePromptConfig):
         description="是否在调用智谱提供商前将提示词改写为英文",
         json_schema_extra={
             "label": "英文提示词改写",
-            "hint": "开启后会调用 MaiBot replyer 模型，将非英文提示词改写为英文单词和 NovelAI 友好的英文标点。使用 NovelAI/StableDiffusion 兼容模型时必须开启，否则可能生图失败",
+            "hint": "开启后先将提示词改写为英文。智谱可直接使用中文。",
             "order": 7,
         },
     )

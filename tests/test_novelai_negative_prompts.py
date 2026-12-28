@@ -149,7 +149,7 @@ def test_novelai_legacy_uc_preset_obeys_instance_switch(
             service = plugin._require_draw_service()
             receipt = await plugin.drawpic_submit(
                 "a cat", task_type=task_type,
-                source_images=[base64.b64encode(image_bytes()).decode("ascii")] if task_type == "edit_image" else None,
+                source_images=[base64.b64encode(image_bytes("navy")).decode("ascii")] if task_type == "edit_image" else None,
             )
             await asyncio.gather(*tuple(service.background_tasks))
             result = await plugin.drawpic_task(receipt["task_id"])
@@ -246,7 +246,7 @@ def test_novelai_character_negatives_keep_binding_in_actual_payload(
             service = plugin._require_draw_service()
             receipt = await plugin.drawpic_submit(
                 "猫", negative_prompt="请求，水印", style="fixture", task_type=task_type,
-                source_images=[base64.b64encode(image_bytes()).decode("ascii")] if task_type == "edit_image" else None,
+                source_images=[base64.b64encode(image_bytes("navy")).decode("ascii")] if task_type == "edit_image" else None,
             )
             await asyncio.gather(*tuple(service.background_tasks))
             result = await plugin.drawpic_task(receipt["task_id"])
@@ -418,6 +418,32 @@ def test_novelai_invalid_character_shapes_are_ignored_only_when_disabled(make_pl
             assert len(requests) == (0 if enabled else 1)
             if enabled:
                 assert "扩展参数 v4_negative_prompt" in result["message"]
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("field", ["v4_negative_prompt", "v4_prompt"])
+def test_character_limit_is_checked_before_rewrite_and_generation(make_plugin, monkeypatch, field):
+    async def run():
+        plugin = make_plugin(False)
+        await plugin.on_load()
+        try:
+            terms = {"caption": {"char_captions": [{"char_caption": "水印"}] * 7}}
+            await add_provider(
+                plugin, "novelai", "NAI", models=["nai-diffusion-4-5-full"], rewrite_prompt_to_english=True,
+                negative_prompt_enabled=True, extra_parameters=[f"{field}={json.dumps(terms)}"],
+            )
+            generate, rewrite = AsyncMock(), AsyncMock()
+            monkeypatch.setattr(plugin.ctx.llm, "generate", rewrite)
+            monkeypatch.setattr(module("infrastructure.providers.novelai").NovelAIImage, "generate_images", generate)
+            receipt = await plugin.drawpic_submit("山水")
+            await asyncio.gather(*tuple(plugin._require_draw_service().background_tasks))
+            result = await plugin.drawpic_task(receipt["task_id"])
+            assert result["status"] == "failed" and "6 个角色上限" in result["message"]
+            generate.assert_not_awaited()
+            rewrite.assert_not_awaited()
         finally:
             await plugin.on_unload()
 

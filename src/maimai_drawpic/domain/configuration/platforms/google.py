@@ -2,6 +2,7 @@
 
 from maibot_sdk import Field
 
+from ...models.gemini_profiles import DEFAULT_GOOGLE_BASE_URL, DEFAULT_GOOGLE_MODELS
 from .common import NegativePromptConfig
 
 
@@ -21,7 +22,7 @@ class GoogleModelConfig(NegativePromptConfig):
         },
     )
     base_url: str = Field(
-        default="https://generativelanguage.googleapis.com",
+        default=DEFAULT_GOOGLE_BASE_URL,
         description="Google Gemini 服务基础 URL。使用官方服务时可留空，使用兼容网关时按网关要求填写",
         json_schema_extra={
             "label": "Google 基础 URL",
@@ -40,7 +41,7 @@ class GoogleModelConfig(NegativePromptConfig):
         },
     )
     models: list[str] = Field(
-        default=["gemini-3.1-flash-image", "gemini-3-pro-image"],
+        default=list(DEFAULT_GOOGLE_MODELS),
         description="Google 可用图片模型列表",
         json_schema_extra={
             "label": "Google 模型列表",
@@ -90,7 +91,7 @@ class GoogleModelConfig(NegativePromptConfig):
         description="是否在调用 Google 提供商前将提示词改写为英文",
         json_schema_extra={
             "label": "英文提示词改写",
-            "hint": "开启后会调用 MaiBot replyer 模型，将非英文提示词改写为英文单词和 NovelAI 友好的英文标点。使用 NovelAI/StableDiffusion 兼容模型时必须开启，否则可能生图失败",
+            "hint": "使用所选改写模型将非英文提示词改为英文。",
             "order": 12,
         },
     )

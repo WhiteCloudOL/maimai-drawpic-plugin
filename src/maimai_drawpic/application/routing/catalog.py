@@ -1,14 +1,19 @@
-from typing import List, Literal
+from functools import cached_property
+from typing import Dict, List, Literal, Tuple, TYPE_CHECKING, cast
 import re
 
 from ...domain.models.openai_profiles import OPENAI_COMPATIBILITY_MODES, normalize_openai_mode
 from ...domain.configuration.models import OpenAICompatibilityMode
 from ...domain.parameters import parse_key_value_options, parse_model_value_overrides, split_inline_key_value_options
+from ...infrastructure.providers.openai import OpenAIEndpointCache
 from .types import OpenAIModelRoute, ProviderName
+
+if TYPE_CHECKING:
+    from .service import ProviderRouter
 
 
 class ModelCatalogMixin:
-    """ModelCatalogMixin 的独立绘图职责。"""
+    """在单次配置生命周期内按平台和上游名称索引模型。"""
 
     @staticmethod
     def _split_inline_items(value: str) -> list[str]:
@@ -17,7 +22,7 @@ class ModelCatalogMixin:
         return [item.strip() for item in re.split(r"[\n,;；，]+", str(value or "")) if item.strip()]
 
     @classmethod
-    def _parse_model_routes(cls, value: str) -> list[tuple[str, str]]:
+    def _parse_model_routes(cls: "type[ProviderRouter]", value: str) -> list[tuple[str, str]]:
         """解析模型映射，支持 显示名=上游模型名。"""
 
         routes: list[tuple[str, str]] = []
@@ -45,10 +50,10 @@ class ModelCatalogMixin:
 
         normalized_mode = normalize_openai_mode(mode)
         if normalized_mode in OPENAI_COMPATIBILITY_MODES:
-            return normalized_mode  # type: ignore[return-value]
+            return cast(OpenAICompatibilityMode, normalized_mode)
         return "auto"
 
-    def _iter_openai_routes(self) -> list[OpenAIModelRoute]:
+    def _iter_openai_routes(self: "ProviderRouter") -> list[OpenAIModelRoute]:
         """展开主 OpenAI 配置和额外 OpenAI 兼容实例。"""
 
         # 路由列表在配置不变时是纯函数结果，缓存避免重复解析
@@ -57,6 +62,7 @@ class ModelCatalogMixin:
 
         routes: list[OpenAIModelRoute] = []
         if self.config.openai.enabled:
+            endpoint_cache = OpenAIEndpointCache()
             for model in self.config.openai.models:
                 normalized_model = model.strip()
                 if not normalized_model:
@@ -80,12 +86,14 @@ class ModelCatalogMixin:
                         extra_parameters=parse_key_value_options(self.config.openai.extra_parameters),
                         rewrite_prompt_to_english=self.config.openai.rewrite_prompt_to_english,
                         negative_prompt_config=self.config.openai,
+                        endpoint_cache=endpoint_cache,
                     )
                 )
 
         for instance in self.config.openai.instances:
             if not instance.enabled:
                 continue
+            endpoint_cache = OpenAIEndpointCache()
             instance_name = instance.name.strip() or "OpenAI 兼容实例"
             instance_model_size_overrides = parse_model_value_overrides(
                 self._parse_key_value_text(instance.model_size_overrides)
@@ -116,66 +124,69 @@ class ModelCatalogMixin:
                         extra_parameters=instance_extra_parameters,
                         rewrite_prompt_to_english=instance.rewrite_prompt_to_english,
                         negative_prompt_config=instance,
+                        endpoint_cache=endpoint_cache,
                     )
                 )
         self._openai_routes_cache = routes
         return routes
 
-    def resolve_openai_model_route(self, model: str) -> OpenAIModelRoute | None:
+    def resolve_openai_model_route(self: "ProviderRouter", model: str) -> OpenAIModelRoute | None:
         """解析 OpenAI 显示模型名对应的具体实例。"""
 
         normalized_model = model.strip()
         if not normalized_model:
             return None
-        for route in self._iter_openai_routes():
-            if route.display_model == normalized_model:
-                return route
-        return None
+        return self._openai_by_name.get(normalized_model)
 
-    def get_openai_models(self) -> list[str]:
+    @cached_property
+    def _openai_by_name(self: "ProviderRouter") -> Dict[str, OpenAIModelRoute]:
+        # 旧配置同名时沿用首次声明的映射。
+        return {route.display_model: route for route in reversed(self._iter_openai_routes())}
+
+    def get_openai_models(self: "ProviderRouter") -> list[str]:
         """获取 OpenAI 模型列表。"""
 
         return [route.display_model for route in self._iter_openai_routes()]
 
-    def get_aliyun_models(self) -> list[str]:
+    def get_aliyun_models(self: "ProviderRouter") -> list[str]:
         """获取阿里百炼模型列表。"""
 
         if not self.config.aliyun.enabled:
             return []
         return [model.strip() for model in self.config.aliyun.models if model.strip()]
 
-    def get_google_models(self) -> list[str]:
+    def get_google_models(self: "ProviderRouter") -> list[str]:
         """获取 Google 模型列表。"""
 
         if not self.config.google.enabled:
             return []
         return [model.strip() for model in self.config.google.models if model.strip()]
 
-    def get_zhipu_models(self) -> list[str]:
+    def get_zhipu_models(self: "ProviderRouter") -> list[str]:
         """获取智谱模型列表。"""
 
         if not self.config.zhipu.enabled:
             return []
         return [model.strip() for model in self.config.zhipu.models if model.strip()]
 
-    def get_minimax_models(self) -> list[str]:
+    def get_minimax_models(self: "ProviderRouter") -> list[str]:
         return [model.strip() for model in self.config.minimax.models if model.strip()] if self.config.minimax.enabled else []
 
-    def get_volcengine_models(self) -> list[str]:
+    def get_volcengine_models(self: "ProviderRouter") -> list[str]:
         """获取火山引擎单一模型列表。"""
 
         if not self.config.volcengine.enabled:
             return []
         return list(dict.fromkeys(model.strip() for model in self.config.volcengine.models if model.strip()))
 
-    def get_siliconflow_models(self) -> list[str]:
+    def get_siliconflow_models(self: "ProviderRouter") -> list[str]:
         """获取硅基流动模型列表。"""
 
         if not self.config.siliconflow.enabled:
             return []
         return [model.strip() for model in self.config.siliconflow.models if model.strip()]
 
-    def get_novelai_models(self) -> list[str]:
+    def get_novelai_models(self: "ProviderRouter") -> list[str]:
         """获取 NovelAI / NovelAPI 模型列表。"""
 
         if not self.config.novelai.enabled:
@@ -183,55 +194,46 @@ class ModelCatalogMixin:
         configured_models = self.config.novelai.models + self.config.novelai.custom_models
         return list(dict.fromkeys(model.strip() for model in configured_models if model.strip()))
 
-    def get_comfyui_models(self) -> list[str]:
+    def get_comfyui_models(self: "ProviderRouter") -> list[str]:
         """获取 ComfyUI 统一模型列表。"""
 
         if not self.config.comfyui.enabled:
             return []
         return ["comfyui"]
 
-    def get_all_models(self) -> list[str]:
+    @cached_property
+    def _model_catalog(self: "ProviderRouter") -> Tuple[List[str], Dict[str, ProviderName]]:
+        """路由器随配置重建，读取能力时不再为每个模型展开整个平台列表。"""
+        groups: List[Tuple[ProviderName, List[str]]] = [
+            ("aliyun", self.get_aliyun_models()),
+            ("openai", self.get_openai_models()),
+            ("google", self.get_google_models()),
+            ("zhipu", self.get_zhipu_models()),
+            ("minimax", self.get_minimax_models()),
+            ("volcengine", self.get_volcengine_models()),
+            ("siliconflow", self.get_siliconflow_models()),
+            ("novelai", self.get_novelai_models()),
+            ("comfyui", self.get_comfyui_models()),
+            ("agnes", self.get_agnes_models()),
+        ]
+        ordered: List[str] = []
+        providers: Dict[str, ProviderName] = {}
+        for kind, names in groups:
+            ordered.extend(names)
+            for name in names:
+                # 沿用单平台路由的历史同名优先级，Agnes 排在展示末尾但优先解析。
+                if kind == "agnes" or name not in providers:
+                    providers[name] = kind
+        return ordered, providers
+
+    def get_all_models(self: "ProviderRouter") -> List[str]:
         """获取全部可用模型列表。"""
+        return self._model_catalog[0].copy()
 
-        return (
-            self.get_aliyun_models()
-            + self.get_openai_models()
-            + self.get_google_models()
-            + self.get_zhipu_models()
-            + self.get_minimax_models()
-            + self.get_volcengine_models()
-            + self.get_siliconflow_models()
-            + self.get_novelai_models()
-            + self.get_comfyui_models()
-            + self.get_agnes_models()
-        )
-
-    def get_agnes_models(self) -> List[str]:
+    def get_agnes_models(self: "ProviderRouter") -> List[str]:
         """获取已启用 Agnes 实例的图片模型。"""
         return [model.strip() for model in self.config.agnes.models if model.strip()] if self.config.agnes.enabled else []
 
-    def get_model_provider(self, model: str) -> ProviderName | Literal[""]:
+    def get_model_provider(self: "ProviderRouter", model: str) -> ProviderName | Literal[""]:
         """根据模型名称判断其所属提供商。"""
-
-        normalized_model = model.strip()
-        if normalized_model in self.get_agnes_models():
-            return "agnes"
-        if normalized_model in self.get_aliyun_models():
-            return "aliyun"
-        if self.resolve_openai_model_route(normalized_model) is not None:
-            return "openai"
-        if normalized_model in self.get_google_models():
-            return "google"
-        if normalized_model in self.get_zhipu_models():
-            return "zhipu"
-        if normalized_model in self.get_minimax_models():
-            return "minimax"
-        if normalized_model in self.get_volcengine_models():
-            return "volcengine"
-        if normalized_model in self.get_siliconflow_models():
-            return "siliconflow"
-        if normalized_model in self.get_novelai_models():
-            return "novelai"
-        if normalized_model in self.get_comfyui_models():
-            return "comfyui"
-        return ""
+        return self._model_catalog[1].get(model.strip(), "")

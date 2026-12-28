@@ -17,8 +17,13 @@ class MiniMaxModelConfig(NegativePromptConfig):
     )
     api_key: str = Field(
         default="",
-        description="填写 MiniMax 按量 API Key；密钥不回显。",
-        json_schema_extra={"label":"API 密钥","hint":"填写 MiniMax 按量 API Key；密钥不回显。","order":1,"input_type":"password"},
+        description="填写 MiniMax API 密钥。",
+        json_schema_extra={
+            "label": "API 密钥",
+            "hint": "按量计费和 M Plan 使用不同密钥。使用订阅密钥时，请确认套餐支持所选模型。",
+            "order": 1,
+            "input_type": "password",
+        },
     )
     base_url: str = Field(
         default="https://api.minimax.cn/v1",

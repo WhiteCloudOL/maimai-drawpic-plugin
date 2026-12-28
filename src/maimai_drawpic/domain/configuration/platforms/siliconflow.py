@@ -33,7 +33,7 @@ class SiliconFlowModelConfig(NegativePromptConfig):
     models: list[str] = Field(
         default=[
             "Kwai-Kolors/Kolors",
-            "stabilityai/stable-diffusion-3-5-large",
+            "Qwen/Qwen-Image-Edit-2509",
         ],
         description="硅基流动可用图片模型列表",
         json_schema_extra={
@@ -47,7 +47,7 @@ class SiliconFlowModelConfig(NegativePromptConfig):
         description="硅基流动图片尺寸。",
         json_schema_extra={
             "label": "图片尺寸",
-            "hint": "官方参数 image_size；可填 1024x1024 等固定尺寸，或模型支持的枚举值",
+            "hint": "例如 1024x1024。Qwen Image Edit 根据参考图决定尺寸，SenseNova 建议单独设置 2048x2048。",
             "order": 2,
         },
     )
@@ -83,7 +83,7 @@ class SiliconFlowModelConfig(NegativePromptConfig):
         description="硅基流动提示词引导强度。",
         json_schema_extra={
             "label": "引导强度",
-            "hint": "仅 Kolors 使用 guidance_scale；Qwen Image 使用下方 CFG，0 表示不传",
+            "hint": "仅适用于旧版 Kolors，0 表示不传。平台已停止为新模型提供此参数。",
             "order": 7,
         },
     )
@@ -94,7 +94,7 @@ class SiliconFlowModelConfig(NegativePromptConfig):
         description="Qwen Image 提示词匹配强度",
         json_schema_extra={
             "label": "Qwen Image CFG",
-            "hint": "仅 Qwen Image 系列使用；0 不传，常用值 4；Kolors 使用上方引导强度",
+            "hint": "仅适用于旧版 Qwen Image，0 表示不传。平台已停止为新模型提供此参数。",
             "order": 7.5,
         },
     )
@@ -121,7 +121,7 @@ class SiliconFlowModelConfig(NegativePromptConfig):
         description="是否在调用硅基流动提供商前将提示词改写为英文。",
         json_schema_extra={
             "label": "英文提示词改写",
-            "hint": "使用 Stable Diffusion 类模型时建议开启。",
+            "hint": "开启后先将提示词改写为英文。",
             "order": 11,
         },
     )

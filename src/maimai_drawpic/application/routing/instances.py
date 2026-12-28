@@ -2,14 +2,15 @@
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
-import asyncio
+from typing import Any, Dict, List, Literal, Optional, Tuple
 import inspect
 
-from ...domain.configuration.models import DrawpicConfig
+from ...domain.configuration.models import DrawpicConfig, OpenAICompatibilityMode
 from ...domain.configuration.platforms.common import NegativePromptConfig
+from ...domain.configuration.platforms.novelai import NovelAIModelConfig
+from ...infrastructure.concurrency import run_owned_thread
 from .service import ProviderRouter
-from .types import ModelTaskCapability
+from .types import ModelTaskCapability, ProviderName
 
 
 class InstanceImageProvider:
@@ -21,7 +22,7 @@ class InstanceImageProvider:
     async def _call(self, method: Any, *args: Any) -> List[bytes]:
         if inspect.iscoroutinefunction(method):
             return await method(*args)
-        return await asyncio.to_thread(method, *args)
+        return await run_owned_thread(method, *args)
 
     async def generate_images(self, prompt: str, model: str, n: int = 1) -> List[bytes]:
         return await self._call(self.provider.generate_images, prompt, self.model, n)
@@ -39,7 +40,7 @@ class InstanceImageProvider:
 class InstanceModelRoute:
     identifier: str
     name: str
-    kind: str
+    kind: ProviderName
     model: str
     selector: str
     router: ProviderRouter
@@ -85,8 +86,15 @@ class InstanceProviderRouter(ProviderRouter):
     def get_all_models(self) -> List[str]:
         return list(self.routes)
 
+    def resolve_model_request_timeout_seconds(self, model: str) -> int:
+        route = self._route(model)
+        return route.router.resolve_model_request_timeout_seconds(route.model)
+
     def _models(self, kind: str) -> List[str]:
         return [key for key, value in self.routes.items() if value.kind == kind]
+
+    def get_agnes_models(self) -> List[str]:
+        return self._models("agnes")
 
     def get_openai_models(self) -> List[str]:
         return self._models("openai")
@@ -115,7 +123,7 @@ class InstanceProviderRouter(ProviderRouter):
     def get_comfyui_models(self) -> List[str]:
         return self._models("comfyui")
 
-    def get_model_provider(self, model: str) -> str:
+    def get_model_provider(self, model: str) -> ProviderName | Literal[""]:
         matches = self._matches(model)
         return matches[0].kind if len(matches) == 1 else ""
 
@@ -199,7 +207,7 @@ class InstanceProviderRouter(ProviderRouter):
         route = self._route(model)
         return route.router.should_rewrite_prompt_to_english(provider_name, route.model)
 
-    def resolve_openai_compatibility_mode(self, mode: str = "", model: str = "") -> str:
+    def resolve_openai_compatibility_mode(self, mode: str = "", model: str = "") -> OpenAICompatibilityMode:
         if not model:
             return super().resolve_openai_compatibility_mode(mode)
         route = self._route(model)
@@ -223,6 +231,13 @@ class InstanceProviderRouter(ProviderRouter):
         route = self._route(model)
         return self._same_instance_model(route, route.router.resolve_volcengine_model_for_task(route.model, task_type))
 
+    def novelai_selection(self, preferred: str = "") -> Tuple[str, NovelAIModelConfig]:
+        model, defaults = super().novelai_selection(preferred)
+        if not model:
+            return model, defaults
+        route = self._route(model)
+        return route.selector, route.router.config.novelai
+
     def resolve_novelai_model_for_mode(self, model: str, mode: str = "") -> str:
         route = self._route(model)
         if route.kind != "novelai":
@@ -237,7 +252,7 @@ class InstanceProviderRouter(ProviderRouter):
 
     def require_platform_for_model(
         self, model: str, openai_compatibility_mode: str = "", **kwargs: Any
-    ) -> Tuple[InstanceImageProvider, str]:
+    ) -> Tuple[InstanceImageProvider, ProviderName]:
         route = self._route(model)
         provider, kind = route.router.require_platform_for_model(route.model, openai_compatibility_mode, **kwargs)
         return InstanceImageProvider(provider, route.model), kind

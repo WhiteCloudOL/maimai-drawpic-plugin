@@ -369,7 +369,7 @@ def test_http_error_keeps_classification_and_redacts_logs() -> None:
             yield self.value
 
     logs: List[str] = []
-    provider = _Transport({}, logger=types.SimpleNamespace(error=lambda msg, *args: logs.append(msg % args)))
+    provider = _Transport({}, logger=types.SimpleNamespace(warning=lambda msg, *args: logs.append(msg % args)))
     response = types.SimpleNamespace(
         status=404, headers={"x-request-id": "req-safe"}, charset="utf-8",
         content=_Content(b"404 page not found"),

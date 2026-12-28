@@ -146,7 +146,8 @@ def test_siliconflow_three_references_are_submitted_once() -> None:
     provider = Provider(api_key="test")
     assert asyncio.run(provider.edit_images("edit", "Qwen/Qwen-Image-Edit-2509", [PNG] * 3)) == [PNG]
     assert len(provider.calls) == 1
-    assert {"image", "image2", "image3"} <= provider.calls[0].keys()
+    assert not {"image", "image2", "image3"} & provider.calls[0].keys()
+    assert provider.calls[0]["images"] == [{"url": "data:image/png;base64," + base64.b64encode(PNG).decode("ascii")}] * 3
 
 
 @pytest.mark.parametrize("watermark_enabled", [None, True, False])
@@ -182,7 +183,8 @@ def test_siliconflow_watermark_reaches_generation_and_edit_headers(
                 assert request["headers"]["Authorization"] == "Bearer fixture-siliconflow-key"
                 assert request["headers"]["Content-Type"] == "application/json"
                 assert not {"watermark_enabled", "X-Enable-Watermark"} & request["body"].keys()
-            assert "image" not in requests[0]["body"] and requests[1]["body"]["image"].startswith("data:image/png;base64,")
+            assert "images" not in requests[0]["body"] and "image" not in requests[1]["body"]
+            assert requests[1]["body"]["images"] == [{"url": "data:image/png;base64," + base64.b64encode(PNG).decode("ascii")}]
         finally:
             await runner.cleanup()
 

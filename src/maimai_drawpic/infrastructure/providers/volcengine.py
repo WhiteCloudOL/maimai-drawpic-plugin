@@ -1,15 +1,29 @@
 from __future__ import annotations
 
-from typing import Any, Literal
+from io import BytesIO
+from PIL import Image
+from typing import Any, Dict, Set
 from urllib.parse import urljoin, urlsplit
 import aiohttp
 import asyncio
 import base64
 import time
 
-from ..media.collection import bounded_results, decode_result_base64
-from ..media.images import detect_mime_type
-from .requests import generation_submission
+from ...domain.errors import ProviderRequestError, ProviderResultError
+from ...domain.models.volcengine_profiles import (
+    EDIT_FAMILIES,
+    VolcengineModelFamily,
+    max_reference_images,
+    resolve_model_family,
+    validate_advanced_edit,
+    validate_output_options,
+    validate_size,
+    volcengine_model_availability_error,
+)
+from ..media.collection import MAX_RESULT_IMAGES, bounded_results, decode_result_base64
+from ..media.images import check_requested_size, detect_mime_type
+from .requests import encode_json_body, generation_submission, validate_submission
+from .responses import non_result_item, require_final_result
 from ..http import provider_response_error, sanitized_log_args
 from ..media.downloads import download_image
 from ..http import (
@@ -18,17 +32,6 @@ from ..http import (
     read_response_text,
     sanitize_provider_text,
 )
-
-
-VolcengineModelFamily = Literal[
-    "seedream_5_pro",
-    "seedream_5_flash",
-    "seedream_5_lite",
-    "seedream_4_5",
-    "seedream_4_0",
-    "legacy_3",
-    "unknown",
-]
 
 
 class VolcengineImage:
@@ -42,7 +45,7 @@ class VolcengineImage:
         api_key: str,
         logger: Any | None = None,
         request_timeout_seconds: int = 20,
-        default_size: str = "2048*2048",
+        default_size: str = "2K",
         model_size_overrides: dict[str, str] | None = None,
         model_endpoint_overrides: dict[str, str] | None = None,
         response_format: str = "url",
@@ -103,6 +106,7 @@ class VolcengineImage:
                 source_image_count=0,
             ),
         )
+        self._verify_source_count(response, model, 0)
         return await self._extract_images(response)
 
     async def edit_images(self, prompt: str, model: str, image_bytes_list: list[bytes], n: int = 1) -> list[bytes]:
@@ -111,43 +115,70 @@ class VolcengineImage:
         if not image_bytes_list:
             raise RuntimeError("没有可用于图生图的源图片")
 
-        image_data_urls = [
-            await asyncio.to_thread(self._build_image_data_url, image_bytes) for image_bytes in image_bytes_list
-        ]
         payload = self._build_payload(
             prompt=prompt,
             model=model,
             n=n,
-            source_image_count=len(image_data_urls),
+            source_image_count=len(image_bytes_list),
         )
+        image_data_urls = [
+            await asyncio.to_thread(self._build_image_data_url, image_bytes, payload) for image_bytes in image_bytes_list
+        ]
         payload["image"] = image_data_urls[0] if len(image_data_urls) == 1 else image_data_urls
         response = await self._post_json(
             url=self._resolve_endpoint_url(model),
             payload=payload,
         )
+        self._verify_source_count(response, model, len(image_bytes_list))
         return await self._extract_images(response)
+
+    @staticmethod
+    def _verify_source_count(response: Dict[str, Any], model: str, expected: int) -> None:
+        """Seedream 5.0 Pro、Flash 和 5.5 回执可核对实际送入模型的图片数。"""
+
+        usage = response.get("usage")
+        if resolve_model_family(model) not in EDIT_FAMILIES or not isinstance(usage, dict) or "input_images" not in usage:
+            return
+        count = usage["input_images"]
+        if isinstance(count, str) and count.isascii() and count.isdigit() and len(count) <= 3:
+            count = int(count)
+        if type(count) is not int or count != expected:
+            actual = str(count) if type(count) is int else "无效"
+            raise ProviderResultError(
+                f"方舟回执的参考图数量为 {actual}，与提交的 {expected} 张不符，未发送图片或重新绘制"
+            )
 
     def _resolve_endpoint_url(self, model: str) -> str:
         """按基础地址和模型覆盖项解析图片生成接口地址。"""
 
         configured_endpoint = self.model_endpoint_overrides.get(model.strip(), "")
+        if reason := volcengine_model_availability_error(model, self.base_url, configured_endpoint):
+            raise ValueError(reason)
         if not configured_endpoint:
             return self._append_generation_path(self.base_url)
-        if configured_endpoint.startswith(("http://", "https://")):
-            return configured_endpoint.rstrip("/")
-        if configured_endpoint.startswith("/") or configured_endpoint.startswith("api/"):
+        if urlsplit(configured_endpoint).scheme:
+            endpoint = configured_endpoint
+        elif configured_endpoint.startswith("/") or configured_endpoint.startswith("api/"):
             parsed_base_url = urlsplit(self.base_url)
             origin = f"{parsed_base_url.scheme}://{parsed_base_url.netloc}/"
-            return urljoin(origin, configured_endpoint.lstrip("/"))
-        return urljoin(f"{self.base_url}/", configured_endpoint)
+            endpoint = urljoin(origin, configured_endpoint.lstrip("/"))
+        else:
+            endpoint = urljoin(f"{self.base_url}/", configured_endpoint)
+        endpoint = self._normalize_base_url(endpoint)
+        if urlsplit(endpoint).path in ("/api/v3", "/api/plan/v3"):
+            return self._append_generation_path(endpoint)
+        return endpoint
 
     @classmethod
     def _normalize_base_url(cls, base_url: str) -> str:
         normalized_url = base_url.strip().rstrip("/")
         if not normalized_url:
             return cls._DEFAULT_BASE_URL
-        if not normalized_url.startswith(("http://", "https://")):
-            raise ValueError("火山引擎 base_url 必须以 http:// 或 https:// 开头")
+        parsed = urlsplit(normalized_url)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username is not None or parsed.query or parsed.fragment:
+            raise ValueError("火山引擎 base_url 应为无账号、查询参数或片段的 HTTP(S) 地址")
+        if not parsed.path and parsed.hostname == "ark.cn-beijing.volces.com":
+            return normalized_url + "/api/v3"
         return normalized_url
 
     @classmethod
@@ -167,24 +198,8 @@ class VolcengineImage:
 
         return min(max(int(n), 1), self.max_images)
 
-    @staticmethod
-    def _resolve_model_family(model: str) -> VolcengineModelFamily:
-        """按官方模型 ID 识别参数能力；Endpoint ID 保持可配置透传。"""
-
-        normalized_model = model.strip().casefold()
-        if "seedream-5-0-pro" in normalized_model:
-            return "seedream_5_pro"
-        if "seedream-5-0-flash" in normalized_model:
-            return "seedream_5_flash"
-        if "seedream-5-0" in normalized_model:
-            return "seedream_5_lite"
-        if "seedream-4-5" in normalized_model:
-            return "seedream_4_5"
-        if "seedream-4-0" in normalized_model:
-            return "seedream_4_0"
-        if "seedream-3-0-t2i" in normalized_model or "seededit-3-0-i2i" in normalized_model:
-            return "legacy_3"
-        return "unknown"
+    _resolve_model_family = staticmethod(resolve_model_family)
+    _max_reference_images = staticmethod(max_reference_images)
 
     @staticmethod
     def _supports_sequential_generation(model_family: VolcengineModelFamily) -> bool:
@@ -192,11 +207,12 @@ class VolcengineImage:
 
     @staticmethod
     def _supports_output_format(model_family: VolcengineModelFamily) -> bool:
-        return model_family in {"seedream_5_pro", "seedream_5_flash", "seedream_5_lite", "unknown"}
+        return model_family in EDIT_FAMILIES or model_family in {"seedream_5_lite", "unknown"}
 
     @staticmethod
     def _supports_prompt_optimization(model_family: VolcengineModelFamily) -> bool:
         return model_family in {
+            "seedream_5_5",
             "seedream_5_pro",
             "seedream_5_flash",
             "seedream_5_lite",
@@ -204,16 +220,6 @@ class VolcengineImage:
             "seedream_4_0",
             "unknown",
         }
-
-    @staticmethod
-    def _max_reference_images(model_family: VolcengineModelFamily) -> int | None:
-        if model_family == "legacy_3":
-            return 1
-        if model_family in {"seedream_5_pro", "seedream_5_flash"}:
-            return 10
-        if model_family in {"seedream_5_lite", "seedream_4_5", "seedream_4_0"}:
-            return 14
-        return None
 
     def _build_payload(
         self,
@@ -265,35 +271,21 @@ class VolcengineImage:
             raise ValueError(f"当前火山引擎模型不支持组图生成：{model}")
 
         if self.optimize_prompt_mode and self._supports_prompt_optimization(model_family):
-            optimize_mode = self.optimize_prompt_mode
-            if optimize_mode == "fast" and model_family in {
-                "seedream_5_flash",
-                "seedream_5_lite",
-                "seedream_4_5",
-            }:
-                optimize_mode = "standard"
-                self._log_warning(
-                    "火山引擎模型不支持 fast 提示词优化，已使用 standard: model=%s",
-                    model,
-                )
-            payload["optimize_prompt_options"] = {"mode": optimize_mode}
+            payload["optimize_prompt_options"] = {"mode": self.optimize_prompt_mode}
 
         if self.web_search_enabled and model_family in {"seedream_5_lite", "unknown"}:
             payload["tools"] = [{"type": "web_search"}]
 
         is_image_edit = source_image_count > 0
-        supports_advanced_edit = model_family in {
-            "seedream_5_pro",
-            "seedream_5_flash",
-            "unknown",
-        }
-        if is_image_edit and self.background and supports_advanced_edit:
+        supports_advanced_edit = model_family in EDIT_FAMILIES or model_family == "unknown"
+        supports_background = supports_advanced_edit and (is_image_edit or model_family == "seedream_5_5")
+        if self.background and supports_background:
             payload["background"] = self.background
         if is_image_edit and self.layer_decomposition and supports_advanced_edit:
             payload["layer_decomposition"] = True
 
         payload.update(
-            {key: value for key, value in self.extra_parameters.items() if key not in {"model", "prompt", "image"}}
+            {key: value for key, value in self.extra_parameters.items() if key not in {"model", "prompt", "image", "images", "image_url"}}
         )
         if model_family not in {"legacy_3", "unknown"}:
             payload.pop("guidance_scale", None)
@@ -307,17 +299,18 @@ class VolcengineImage:
             payload.pop("optimize_prompt_options", None)
         if model_family not in {"seedream_5_lite", "unknown"}:
             payload.pop("tools", None)
-        if not is_image_edit or not supports_advanced_edit:
+        if not supports_background:
             payload.pop("background", None)
+        if not is_image_edit or not supports_advanced_edit:
             payload.pop("layer_decomposition", None)
 
         optimize_options = payload.get("optimize_prompt_options")
         if (
             isinstance(optimize_options, dict)
             and optimize_options.get("mode") == "fast"
-            and model_family in {"seedream_5_flash", "seedream_5_lite", "seedream_4_5"}
+            and model_family in {"seedream_5_5", "seedream_5_flash", "seedream_5_lite", "seedream_4_5"}
         ):
-            optimize_options["mode"] = "standard"
+            payload["optimize_prompt_options"] = {**optimize_options, "mode": "standard"}
             self._log_warning(
                 "火山引擎模型不支持 fast 提示词优化，已使用 standard: model=%s",
                 model,
@@ -345,13 +338,10 @@ class VolcengineImage:
                 **options,
                 "max_images": min(requested_maximum, self.max_images, remaining_count),
             }
-        if payload.get("background") == "transparent":
-            if payload.get("output_format") == "jpeg":
-                raise ValueError("火山引擎透明背景模式不能与 jpeg 输出格式同时使用")
-            if source_image_count != 1:
-                raise ValueError("火山引擎透明背景模式仅支持输入一张图片")
-        if payload.get("layer_decomposition") and source_image_count != 1:
-            raise ValueError("火山引擎图层拆分仅支持输入一张图片")
+        validate_advanced_edit(payload, model_family, source_image_count, result_limit=MAX_RESULT_IMAGES)
+        validate_output_options(payload, model_family)
+        validate_size(payload, model_family)
+        check_requested_size(payload.get("size"))
         return payload
 
     def _build_headers(self) -> dict[str, str]:
@@ -363,9 +353,22 @@ class VolcengineImage:
         }
 
     @classmethod
-    def _build_image_data_url(cls, image_bytes: bytes) -> str:
-        """把源图片转换为 data URL。"""
+    def _build_image_data_url(cls, image_bytes: bytes, payload: Dict[str, Any]) -> str:
+        """在工作线程检查方舟源图约束，再编码为 data URL。"""
 
+        family = resolve_model_family(payload["model"])
+        if family in EDIT_FAMILIES or family == "seedream_4_0":
+            if len(image_bytes) > 30 * 1024 * 1024:
+                raise ValueError("火山引擎单张参考图不得超过 30 MB")
+            with Image.open(BytesIO(image_bytes)) as image:
+                width, height = image.size
+                if min(width, height) <= 14 or max(width, height) > 16 * min(width, height) or width * height > 36_000_000:
+                    raise ValueError("火山引擎参考图宽高需大于 14 像素，长短边比不超过 16:1，总像素不超过 3600 万")
+                if payload.get("layer_decomposition") and (image.format not in {"PNG", "JPEG"} or width * height < 512 * 512):
+                    raise ValueError("火山引擎图层拆分需要 PNG 或 JPEG，至少 262144 像素")
+                if family != "seedream_5_5" and payload.get("background") == "transparent":
+                    if image.format != "PNG" or ("A" not in image.getbands() and "transparency" not in image.info):
+                        raise ValueError("Seedream 5.0 pro/flash 透明背景需要一张带透明通道的 PNG 参考图")
         mime_type = cls._detect_mime_type(image_bytes)
         image_base64 = base64.b64encode(image_bytes).decode("utf-8")
         return f"data:{mime_type};base64,{image_base64}"
@@ -382,11 +385,13 @@ class VolcengineImage:
 
         start_time = time.time()
         timeout = aiohttp.ClientTimeout(total=self.request_timeout_seconds)
+        encoded = await encode_json_body(payload)
         async with aiohttp.ClientSession(timeout=timeout, **self.proxy_settings.aiohttp_session_kwargs()) as session:
+            validate_submission()
             async with session.post(
                 url,
                 headers=self._build_headers(),
-                json=payload,
+                data=encoded,
                 allow_redirects=False,
                 **self.proxy_settings.aiohttp_request_kwargs(),
             ) as response:
@@ -404,6 +409,8 @@ class VolcengineImage:
                     raise provider_response_error(response.status, raw_error, self.api_key, "volcengine 图片接口拒绝")
 
                 response_json = await read_response_json(response)
+                if not isinstance(response_json, dict):
+                    raise ProviderResultError("火山引擎图片响应格式错误，缺少结果对象")
                 response_error = self._extract_response_error(response_json)
                 if response_error is not None:
                     error_code, error_message = (
@@ -417,7 +424,7 @@ class VolcengineImage:
                         error_message,
                     )
                     raise provider_response_error(
-                        400, {"code": error_code, "message": error_message}, self.api_key, "火山引擎图片接口返回错误"
+                        response.status, {"code": error_code, "message": error_message}, self.api_key, "火山引擎图片接口返回错误"
                     )
 
                 self._log_debug("火山引擎接口成功: status=%s duration=%.2fs", response.status, duration)
@@ -429,12 +436,12 @@ class VolcengineImage:
 
         error_object = response.get("error")
         error_code = response.get("code") or response.get("error_code")
-        if not error_code and isinstance(error_object, dict):
+        if error_code in (None, "", "0", 0) and isinstance(error_object, dict):
             error_code = error_object.get("code") or error_object.get("type")
         has_error_object = (isinstance(error_object, dict) and bool(error_object)) or (
             isinstance(error_object, str) and bool(error_object.strip())
         )
-        if not error_code and not has_error_object:
+        if error_code in (None, "", "0", 0) and not has_error_object:
             return None
 
         error_message = response.get("message") or "未知错误"
@@ -448,22 +455,52 @@ class VolcengineImage:
     async def _extract_images(self, response: dict[str, Any]) -> list[bytes]:
         """从火山引擎响应中提取图片。"""
 
+        require_final_result(response, "火山引擎")
         data = self._extract_response_items(response)
+        usage = response.get("usage")
+        no_result = isinstance(usage, dict) and usage.get("generated_images") in (0, "0")
         image_bytes_list: list[bytes] = []
         item_errors: list[str] = []
+        seen: Set[str] = set()
+        rejected = None
         for item in data:
             item_error = self._extract_item_error(item)
             if item_error:
                 item_errors.append(sanitize_provider_text(item_error, self.api_key))
+                if rejected is None and isinstance(item, dict) and isinstance(item.get("error"), dict):
+                    error = provider_response_error(200, {"error": item["error"]}, self.api_key, "火山引擎图片审核拒绝")
+                    if error.rejected:
+                        rejected = error
+                continue
+            if isinstance(item, dict):
+                if item.get("role", "assistant") != "assistant" or non_result_item(item):
+                    continue
+                try:
+                    require_final_result(item, "火山引擎")
+                except (ProviderRequestError, ProviderResultError) as exc:
+                    item_errors.append(str(exc))
+                    if exc.rejected and rejected is None:
+                        rejected = exc
+                    continue
+                url = item.get("url")
+                if isinstance(url, str) and url:
+                    if url in seen:
+                        continue
+                    seen.add(url)
+            if no_result:
                 continue
             extracted = await self._extract_image_bytes_from_item(item)
             if extracted is not None:
                 image_bytes_list.append(extracted)
 
         if not image_bytes_list:
+            if rejected is not None:
+                raise rejected
+            if no_result and not item_errors:
+                raise ProviderResultError("方舟回执显示成功生成 0 张图片，未重新生成")
             error_suffix = f"：{'；'.join(item_errors)}" if item_errors else ""
             self._log_error("火山引擎响应解析失败: 响应存在但没有可用图片数据%s", error_suffix)
-            raise RuntimeError(f"火山引擎响应中没有可用图片数据{error_suffix}")
+            raise ProviderResultError(f"火山引擎响应中没有可用图片数据{error_suffix}")
         if item_errors:
             self._log_warning(
                 "火山引擎组图部分生成失败: success_count=%s errors=%s",
@@ -479,7 +516,7 @@ class VolcengineImage:
         if not isinstance(item, dict):
             return ""
         error_object = item.get("error")
-        if isinstance(error_object, dict):
+        if isinstance(error_object, dict) and error_object:
             code = str(error_object.get("code") or "unknown_error")
             message = str(error_object.get("message") or "未知错误")
             return f"{code} - {message}"
@@ -495,6 +532,7 @@ class VolcengineImage:
             if isinstance(value, list):
                 return value
             if isinstance(value, dict):
+                require_final_result(value, "火山引擎")
                 nested_items = value.get("data") or value.get("images")
                 if isinstance(nested_items, list):
                     return nested_items
@@ -503,9 +541,7 @@ class VolcengineImage:
         if isinstance(choices, list):
             return choices
 
-        response_preview = sanitize_provider_text(response, self.api_key)
-        self._log_error("火山引擎响应解析失败: 未找到图片列表，response_preview=%s", response_preview)
-        raise RuntimeError(f"火山引擎响应中未找到图片列表，response_preview={response_preview}")
+        raise ProviderResultError("火山引擎响应中未找到图片列表，未重新生成")
 
     @bounded_results
     async def _extract_image_bytes_from_item(self, item: Any) -> bytes | None:
@@ -516,7 +552,12 @@ class VolcengineImage:
 
         if not isinstance(item, dict):
             return None
+        if item.get("role", "assistant") != "assistant" or non_result_item(item):
+            return None
+        if item.get("error"):
+            return None
 
+        require_final_result(item, "火山引擎")
         image_base64 = item.get("b64_json") or item.get("base64") or item.get("image_base64")
         if isinstance(image_base64, str) and image_base64:
             return await asyncio.to_thread(decode_result_base64, image_base64)

@@ -1,5 +1,5 @@
 from copy import deepcopy
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, TYPE_CHECKING
 from urllib.parse import urlsplit
 
 from ...domain.styles import deduplicate_negative_prompt
@@ -25,12 +25,15 @@ from ...domain.parameters import (
 )
 from .types import ImageProvider, OpenAIModelRoute, ProviderName, RoutedOpenAIImage, _DOMESTIC_PROXY_BYPASS_PROVIDERS
 
+if TYPE_CHECKING:
+    from .service import ProviderRouter
+
 
 class ProviderConstructionMixin:
     """ProviderConstructionMixin 的独立绘图职责。"""
 
     def _provider_negative_prompt(
-        self,
+        self: "ProviderRouter",
         provider_name: ProviderName,
         request_negative_prompt: str,
         prepared_negative_prompt: Optional[str],
@@ -48,7 +51,7 @@ class ProviderConstructionMixin:
         )
         return deduplicate_negative_prompt(request_negative_prompt, config.negative_prompt, legacy_default, *extra_parts)
 
-    def create_agnes_provider(self) -> AgnesImage:
+    def create_agnes_provider(self: "ProviderRouter") -> AgnesImage:
         """使用实例自己的密钥、尺寸及响应格式构造 Agnes 适配器。"""
         config = self.config.agnes
         return AgnesImage(
@@ -65,7 +68,7 @@ class ProviderConstructionMixin:
             skip_image_url_ip_check=self.config.general.skip_image_url_ip_check,
         )
 
-    def _get_proxy_settings(self, provider_name: ProviderName) -> HttpProxySettings:
+    def _get_proxy_settings(self: "ProviderRouter", provider_name: ProviderName) -> HttpProxySettings:
         """按提供商解析是否应用插件全局代理。"""
 
         proxy_config = self.config.proxy
@@ -87,7 +90,7 @@ class ProviderConstructionMixin:
         )
 
     def create_aliyun_provider(
-        self, request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
+        self: "ProviderRouter", request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
     ) -> AliyunImage:
         """创建阿里百炼图片提供商实例。"""
 
@@ -133,7 +136,7 @@ class ProviderConstructionMixin:
             skip_image_url_ip_check=self.config.general.skip_image_url_ip_check,
         )
 
-    def create_openai_provider(self, compatibility_mode: OpenAICompatibilityMode, model: str = "") -> ImageProvider:
+    def create_openai_provider(self: "ProviderRouter", compatibility_mode: OpenAICompatibilityMode, model: str = "") -> ImageProvider:
         """创建 OpenAI 图片提供商实例。"""
 
         route = self.resolve_openai_model_route(model)
@@ -176,12 +179,13 @@ class ProviderConstructionMixin:
             max_images=route.max_images,
             extra_parameters=without_negative_prompt_options(route.extra_parameters),
             proxy_settings=self._get_proxy_settings("openai"),
+            endpoint_cache=route.endpoint_cache,
             skip_image_url_ip_check=self.config.general.skip_image_url_ip_check,
         )
         return RoutedOpenAIImage(provider, route.upstream_model)
 
     def create_google_provider(
-        self, request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
+        self: "ProviderRouter", request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
     ) -> GoogleImage:
         """创建 Google 图片提供商实例。"""
 
@@ -202,7 +206,7 @@ class ProviderConstructionMixin:
             proxy_settings=self._get_proxy_settings("google"),
         )
 
-    def create_zhipu_provider(self) -> ZhipuImage:
+    def create_zhipu_provider(self: "ProviderRouter") -> ZhipuImage:
         """创建智谱图片提供商实例。"""
 
         return ZhipuImage(
@@ -220,7 +224,7 @@ class ProviderConstructionMixin:
             skip_image_url_ip_check=self.config.general.skip_image_url_ip_check,
         )
 
-    def create_minimax_provider(self) -> MiniMaxImage:
+    def create_minimax_provider(self: "ProviderRouter") -> MiniMaxImage:
         values = self.config.minimax.model_dump(mode="json")
         values["model_size_overrides"] = parse_model_value_overrides(values["model_size_overrides"])
         values["extra_parameters"] = without_negative_prompt_options(parse_key_value_options(values["extra_parameters"]))
@@ -230,7 +234,7 @@ class ProviderConstructionMixin:
             skip_image_url_ip_check=self.config.general.skip_image_url_ip_check,
         )
 
-    def create_volcengine_provider(self) -> VolcengineImage:
+    def create_volcengine_provider(self: "ProviderRouter") -> VolcengineImage:
         """创建火山引擎图片提供商实例。"""
 
         return VolcengineImage(
@@ -260,7 +264,7 @@ class ProviderConstructionMixin:
         )
 
     def create_siliconflow_provider(
-        self, request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
+        self: "ProviderRouter", request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
     ) -> SiliconFlowImage:
         """创建硅基流动图片提供商实例。"""
 
@@ -286,7 +290,7 @@ class ProviderConstructionMixin:
         )
 
     def create_novelai_provider(
-        self,
+        self: "ProviderRouter",
         request_negative_prompt: str = "",
         novelai_mode: str = "",
         novelai_artist_tags: str = "",
@@ -342,7 +346,7 @@ class ProviderConstructionMixin:
         )
 
     def create_comfyui_provider(
-        self, request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
+        self: "ProviderRouter", request_negative_prompt: str = "", *, prepared_negative_prompt: Optional[str] = None
     ) -> ComfyUIImage:
         """创建 ComfyUI 图片提供商实例。"""
 
@@ -384,7 +388,7 @@ class ProviderConstructionMixin:
         )
 
     def require_platform_for_model(
-        self,
+        self: "ProviderRouter",
         model: str,
         openai_compatibility_mode: str = "",
         *,
@@ -397,6 +401,8 @@ class ProviderConstructionMixin:
         """根据模型解析并创建对应的平台实例，带实例缓存避免重复构造。"""
 
         provider_type = self.get_model_provider(model)
+        if not provider_type:
+            raise RuntimeError(f"模型未归属于任何已配置提供商：{model}")
         normalized_model = model.strip()
         normalized_negative_prompt = request_negative_prompt.strip()
         normalized_novelai_mode = novelai_mode.strip().lower()

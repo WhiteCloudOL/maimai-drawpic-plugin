@@ -6,6 +6,8 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
+import asyncio
+import pytest
 import sys
 import types
 
@@ -71,7 +73,7 @@ def test_glm_image_defaults_are_selected() -> None:
 
     config = _config_module().DrawpicConfig()
 
-    assert config.plugin.config_version == "2.58.0"
+    assert config.plugin.config_version == "2.59.0"
     assert config.general.default_model == ""
     assert config.zhipu.models == ["glm-image"]
     assert config.zhipu.quality == ""
@@ -119,3 +121,45 @@ def test_router_forwards_zhipu_parameters() -> None:
         "user_id": "user-654321",
         "future_option": True,
     }
+
+
+def test_zhipu_extensions_cannot_bypass_model_or_prompt_and_sizes_are_normalized() -> None:
+    provider = _zhipu_provider_class()(
+        api_key="fixture", size="960×1728",
+        extra_parameters={"model": "other", "prompt": "other", "response_format": "url", "user": "old"},
+    )
+    assert provider._build_payload("风景", "glm-image") == {
+        "model": "glm-image", "prompt": "风景", "size": "960x1728", "watermark_enabled": True,
+    }
+
+
+@pytest.mark.parametrize(("model", "options"), [
+    ("glm-image", {"quality": "standard"}),
+    ("glm-image", {"size": "1500x1024"}),
+    ("glm-image", {"size": "2048x2080"}),
+    ("glm-image", {"user_id": "short"}),
+    ("glm-image", {"extra_parameters": {"watermark_enabled": "false"}}),
+    ("cogview-4", {"size": "2048x2048"}),
+    ("cogview-3-flash", {"size": "256x512"}),
+    ("cogview-4-250304", {"extra_parameters": {"size": "1K"}}),
+])
+def test_zhipu_refuses_invalid_parameters_before_http(model: str, options: dict) -> None:
+    with pytest.raises(ValueError, match="智谱"):
+        _zhipu_provider_class()(api_key="fixture", **options)._build_payload("风景", model)
+
+
+def test_zhipu_error_codes_separate_safety_limits_and_temporary_busy() -> None:
+    provider = _zhipu_provider_class()(api_key="fixture")
+    rejected = provider._request_error(400, '{"error":{"code":"1301","message":"fixture"}}')
+    assert rejected.rejected and not rejected.retryable and not rejected.allow_fallback
+    assert "fixture" not in str(rejected)
+    for code in ("1113", "1308", "1321"):
+        assert not provider._request_error(429, '{"error":{"code":' + code + '}}').retryable
+    assert provider._request_error(429, '{"error":{"code":1302}}').retryable
+
+
+def test_zhipu_filtered_image_is_not_misreported_as_invalid_response() -> None:
+    provider = _zhipu_provider_class()(api_key="test-key")
+    with pytest.raises(RuntimeError) as caught:
+        asyncio.run(provider._extract_images({"content_filter": [{"role": "assistant", "level": 0}], "data": []}))
+    assert caught.value.rejected and not caught.value.retryable and not caught.value.allow_fallback

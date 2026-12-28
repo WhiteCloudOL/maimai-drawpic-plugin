@@ -17,7 +17,9 @@ def module(name):
 
 async def add_provider(plugin, kind, name, **values):
     config = storage.WorkspaceConfigStore.platform_model(kind)().model_dump(mode="json")
-    config.update(api_key="fixture-key", rewrite_prompt_to_english=False)
+    config["api_key"] = "fixture-key"
+    if "rewrite_prompt_to_english" in config:
+        config["rewrite_prompt_to_english"] = False
     config.update(values)
     return await plugin.workspace_provider_save(
         json.dumps({"kind": kind, "name": name, "config": config}), plugin._platform_store.revision
@@ -217,7 +219,8 @@ def test_invalid_extra_negatives_are_ignored_when_disabled_and_fail_before_gener
 @pytest.mark.parametrize("enabled", [False, True])
 @pytest.mark.parametrize("model,field,separate", [
     ("qwen-image-3.0", "qwen_extra_parameters", True),
-    ("qwen-image-2.0", "qwen_extra_parameters", False),
+    ("qwen-image-2.0", "qwen_extra_parameters", True),
+    ("qwen-image-2.1-pro", "qwen_extra_parameters", False),
     ("z-image-turbo", "zimage_extra_parameters", False),
     ("legacy-image", "extra_parameters", True),
 ])
@@ -446,7 +449,7 @@ def test_comfyui_negative_prompts_keep_task_defaults_and_style_separate(
                     model="Workflow/comfyui", provider_name="comfyui", openai_compatibility_mode="",
                 ),
                 prompt="a cat", task_id="fixture-task", task_type=task_type,
-                source_image_bytes_list=[image_bytes()] if task_type == "edit_image" else [],
+                source_image_bytes_list=[image_bytes("navy")] if task_type == "edit_image" else [],
                 source_image_urls=[""] if task_type == "edit_image" else [], matched_message_id="",
                 request_negative_prompt="blurry", style_negative_prompt_template="watermark, {negative_prompt}",
             )
@@ -772,6 +775,35 @@ def test_vidu_terminal_error_keeps_details_and_never_resubmits(make_plugin, monk
             assert record.error["code"] == (
                 "MODERATION_REJECTED" if code == "DataInspectionFailed" else "RESULT_UNAVAILABLE"
             )
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+def test_model_index_is_per_instance_and_refreshes_with_platforms(make_plugin):
+    async def run():
+        plugin = make_plugin(False)
+        await plugin.on_load()
+        try:
+            first = await add_provider(plugin, "openai", "SourceA", models=["one", "two"])
+            assert first["saved"]
+            second = await add_provider(plugin, "agnes", "SourceB", models=["one"])
+            assert second["saved"]
+            old = plugin._require_router()
+            assert old.get_agnes_models() == ["SourceB/one"]
+            assert old.get_model_provider("one") == ""
+            assert old.get_model_provider("SourceA/one") == "openai"
+            assert old.get_model_provider("SourceB/one") == "agnes"
+            old.get_all_models().clear()
+            assert old.get_all_models() == ["SourceA/one", "SourceA/two", "SourceB/one"]
+            changed = await plugin._workspace().set_provider_enabled(first["id"], False, second["revision"])
+            assert changed["saved"]
+            current = plugin._require_router()
+            assert current.get_model_provider("one") == "agnes"
+            assert not current.get_model_provider("two")
+            assert old.get_model_provider("two") == "openai"
+            assert [model["name"] for model in (await plugin.drawpic_models())["models"]] == ["SourceB/one"]
         finally:
             await plugin.on_unload()
 

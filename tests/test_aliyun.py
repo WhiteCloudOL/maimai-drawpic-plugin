@@ -1,18 +1,28 @@
 """阿里云百炼图像模型能力与协议测试。"""
 from __future__ import annotations
 
+from aiohttp import web
 from importlib import import_module
+from io import BytesIO
 from pathlib import Path
+from PIL import Image
 from typing import Any
 
 import asyncio
 import base64
+import pytest
 import sys
 import types
 
 
 _PLUGIN_DIR = Path(__file__).resolve().parent.parent
 _PKG_NAME = "maimai_drawpic_pkg"
+
+
+def _source_png(size: tuple[int, int] = (320, 320), mode: str = "RGB") -> bytes:
+    buf = BytesIO()
+    Image.new(mode, size).save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def _bootstrap_plugin_package() -> None:
@@ -123,6 +133,32 @@ def test_qwen_generation_and_edit_only_models_are_distinguished() -> None:
 
     assert (generation.supports_draw, generation.supports_edit) == (True, False)
     assert (editing.supports_draw, editing.supports_edit) == (False, True)
+
+
+def test_kling_long_image_does_not_use_the_regular_image_contract() -> None:
+    models = _aliyun_models()
+    model = "kling/kling-v4-long-image-generation"
+    profile = models.resolve_aliyun_model_profile(model)
+    assert not profile.supports_draw and not profile.supports_edit
+    for task_type, count in (("draw", 0), ("edit_image", 1)):
+        with pytest.raises(ValueError, match="不支持"):
+            models.validate_aliyun_task(model, task_type, count, "auto")
+        with pytest.raises(ValueError, match="长图"):
+            models.build_aliyun_parameters(model, task_type, 1, _request_options())
+
+
+@pytest.mark.parametrize("host", [
+    "dashscope.aliyuncs.com", "dashscope-intl.aliyuncs.com", "dashscope-us.aliyuncs.com",
+    "cn-hongkong.dashscope.aliyuncs.com", "workspace.cn-beijing.maas.aliyuncs.com",
+])
+def test_aliyun_retired_model_ids_only_match_public_endpoints(host: str) -> None:
+    availability = _aliyun_models().aliyun_model_availability_error
+    url = f"https://{host}/api/v1"
+    for model in ("qwen-image", "qwen-image-edit-max", "qwen-image-plus-2026-01-09"):
+        assert "下线" in availability(model, url)
+        assert not availability(model, f"https://{host}.example.invalid/api/v1")
+    for model in ("qwen-image-2.0-pro-2026-03-03", "qwen-image-2.0-pro", "qwen-image-3.0-pro"):
+        assert not availability(model, url)
 
 
 def test_auto_input_mode_uses_url_only_for_url_models() -> None:
@@ -437,7 +473,7 @@ def test_kling_edit_uses_adapter_url_in_async_payload() -> None:
         provider.edit_images_with_urls(
             "保持主体",
             "kling/kling-v3-image-generation",
-            [b"unused-base64-source"],
+            [_source_png()],
             ["https://cdn.example/source.png"],
         )
     )
@@ -549,6 +585,7 @@ def test_aliyun_config_defaults_and_labels() -> None:
     schema = config_module.AliyunModelConfig.model_json_schema()["properties"]
 
     assert config.base_url == "https://dashscope.aliyuncs.com/api/v1"
+    assert config.kling_resolution == "auto"
     assert config.models == ["qwen-image-3.0-pro", "qwen-image-3.0"]
     assert config.default_size == "2048*2048"
     assert config.model_size_overrides == []
@@ -556,6 +593,186 @@ def test_aliyun_config_defaults_and_labels() -> None:
     assert "必填" in schema["api_key"]["label"]
     assert "可选" in schema["qwen_extra_parameters"]["label"]
     assert "可选" in schema["kling_series_amount"]["label"]
+
+
+@pytest.mark.parametrize(
+    "model,maximum,negative",
+    [
+        ("qwen-image-2.0-pro", 3, True),
+        ("qwen-image-2.1-turbo", 10, False),
+        ("qwen-image-3.0-pro", 3, True),
+    ],
+)
+def test_qwen_generation_capabilities_after_parameter_merge(model, maximum, negative) -> None:
+    models = _aliyun_models()
+    assert models.validate_aliyun_task(model, "edit_image", maximum, "auto") == "base64"
+    with pytest.raises(ValueError, match="最多接收"):
+        models.validate_aliyun_task(model, "edit_image", maximum + 1, "auto")
+    parameters = models.build_aliyun_parameters(
+        model, "edit_image", 1,
+        _request_options(qwen_extra_parameters={"size": "1536x1024", "negative_prompt": "test", "n": 99}),
+    )
+    assert parameters["size"] == "1536*1024"
+    assert ("negative_prompt" in parameters) is negative
+    assert parameters["n"] == 6
+    if not model.startswith("qwen-image-2.0"):
+        assert parameters["prompt_extend_mode"] == "direct" and parameters["enable_thinking"]
+        with pytest.raises(ValueError, match="agent"):
+            models.build_aliyun_parameters(
+                model, "edit_image", 1, _request_options(qwen_extra_parameters={"prompt_extend_mode": "agent"})
+            )
+    disabled = _request_options(prompt_extend=False, qwen_extra_parameters={"enable_thinking": True, "prompt_extend_mode": "agent"})
+    parameters = models.build_aliyun_parameters(model, "edit_image", 1, disabled)
+    assert not {"enable_thinking", "prompt_extend_mode"} & parameters.keys()
+
+
+@pytest.mark.parametrize("model,overrides", [
+    ("z-image-turbo", {"default_size": "128*128"}),
+    ("qwen-image-3.0", {"default_size": "8192*128"}),
+    ("qwen-image-3.0", {"qwen_extra_parameters": {"seed": 2**31}}),
+    ("qwen-image-2.0-pro", {"qwen_extra_parameters": {"response_format": "b64_json"}}),
+    ("kling/kling-v3-image-generation", {"kling_resolution": "4k"}),
+    ("kling/kling-v4-image-generation", {"kling_resolution": "1k"}),
+    ("vidu/vidu-i2.5-solis_reference2image", {"default_size": "2048*2047"}),
+    ("vidu/viduq2-fast_reference2image", {"default_size": "2048*2048"}),
+    ("vidu/viduq3.1-fast_reference2image", {"default_size": "auto"}),
+])
+def test_invalid_dashscope_settings_fail_before_submission(model, overrides) -> None:
+    with pytest.raises(ValueError):
+        _aliyun_models().build_aliyun_parameters(model, "draw", 1, _request_options(**overrides))
+
+
+def test_async_models_accept_only_their_supported_parameters() -> None:
+    models = _aliyun_models()
+    kling = "kling/kling-v4-image-generation"
+    assert models.resolve_aliyun_model_profile(kling).max_input_images == 10
+    assert models.validate_aliyun_task(kling, "draw", 0, "base64") == "auto"
+    options = _request_options(kling_resolution="auto", kling_result_type="series", kling_series_amount=10)
+    params = models.build_aliyun_parameters(kling, "draw", 1, options)
+    assert params["series_amount"] == 10 and params["resolution"] == "2k" and "n" not in params
+    vidu = "vidu/vidu-i2.5-fos_reference2image"
+    assert models.resolve_aliyun_model_profile(vidu).max_input_images == 16
+    assert models.build_aliyun_parameters(vidu, "draw", 9, _request_options(max_images=10))["n"] == 9
+    q3 = "vidu/viduq3.1-fast_reference2image"
+    params = models.build_aliyun_parameters(
+        q3, "draw", 1, _request_options(vidu_extra_parameters={"resolution": "2K", "aspect_ratio": "2:3"})
+    )
+    assert params["resolution"] == "2K" and not {"size", "seed"} & params.keys()
+    params = models.build_aliyun_parameters(
+        q3, "draw", 1, _request_options(vidu_extra_parameters={"resolution": "1K", "aspect_ratio": "auto"})
+    )
+    assert params["aspect_ratio"] == "auto" and "size" not in params
+
+
+def test_vidu_rejects_known_oversized_batch_before_submission() -> None:
+    model = "vidu/vidu-i2.5-fos_reference2image"
+    provider = _provider(default_size="3840x2160", max_images=10)
+    assert provider._build_payload("风景", model, "draw", [], 8)["parameters"]["n"] == 8
+    with pytest.raises(ValueError, match="总像素"):
+        provider._build_payload("风景", model, "draw", [], 9)
+    auto_size = _provider(default_size="auto", max_images=10)
+    assert auto_size._build_payload("风景", model, "draw", [], 10)["parameters"]["n"] == 10
+
+
+def test_vidu_options_stay_with_their_model_and_task() -> None:
+    models = _aliyun_models()
+    i25 = "vidu/vidu-i2.5-solis_reference2image"
+    q31 = "vidu/viduq3.1-fast_reference2image"
+    mask = {"image": "https://example.invalid/mask.png"}
+    options = _request_options(vidu_extra_parameters={
+        "resolution": "2K", "aspect_ratio": "16:9", "quality": "Prime", "output_format": "webp",
+        "background": "transparent", "mask": mask,
+    })
+    edited = models.build_aliyun_parameters(i25, "edit_image", 1, options)
+    assert edited["mask"] == mask and edited["output_format"] == "webp"
+    assert edited["quality"] == "prime" and edited["background"] == "transparent"
+    assert not {"resolution", "aspect_ratio"} & edited.keys()
+    assert "mask" not in models.build_aliyun_parameters(i25, "draw", 1, options)
+    q31_edit = models.build_aliyun_parameters(q31, "edit_image", 1, options)
+    assert q31_edit["resolution"] == "2K" and q31_edit["aspect_ratio"] == "16:9"
+    assert not {"quality", "background", "output_format", "mask", "size", "seed"} & q31_edit.keys()
+    for extra in [
+        {"quality": "bad"}, {"background": "bad"}, {"output_format": "tiff"}, {"mask": "url"},
+        {"background": "transparent", "output_format": "jpeg"}, {"mask": {"image": "file:///invalid"}},
+    ]:
+        with pytest.raises(ValueError, match="Vidu"):
+            models.build_aliyun_parameters(i25, "edit_image", 1, _request_options(vidu_extra_parameters=extra))
+
+
+def test_aliyun_reference_restrictions() -> None:
+    provider = _provider()
+    model = "kling/kling-v3-image-generation"
+    for png, reason in [(_source_png(mode="RGBA"), "透明"), (_source_png((10, 10)), "300")]:
+        with pytest.raises(ValueError, match=reason):
+            provider._build_image_values(model, "url", [png], ["https://example.invalid/image"])
+    with pytest.raises(ValueError, match="URL"):
+        provider._build_image_values(model, "url", [_source_png()], ["https://user:pass@example.invalid/image"])
+    with pytest.raises(ValueError, match="10:1"):
+        provider._build_image_values("qwen-image-3.0", "base64", [_source_png((11, 1))], [])
+    with pytest.raises(ValueError, match="4:1"):
+        provider._build_image_values(
+            "vidu/viduq3.1-fast_reference2image", "url", [_source_png((5, 1))], ["https://example.invalid/image"]
+        )
+    with pytest.raises(ValueError, match="2500"):
+        provider._build_payload("画" * 2501, model, "draw", [], 1)
+    with pytest.raises(ValueError, match="8192"):
+        _provider(default_size="1408*11712")._build_payload("风景", "vidu/viduq3.1-fast_reference2image", "draw", [], 1)
+
+
+def test_dashscope_sync_data_url_and_html_413(unused_tcp_port) -> None:
+    from test_model_discovery import server
+
+    source = _source_png()
+    value = "data:image/png;base64," + base64.b64encode(source).decode("ascii")
+    calls = []
+
+    async def handler(request):
+        assert request.path == "/api/v1/services/aigc/multimodal-generation/generation"
+        assert request.content_type == "application/json"
+        body = await request.json()
+        assert body["parameters"]["response_format"] == "b64_json"
+        assert body["input"]["messages"][0]["content"][0]["image"] == value
+        calls.append(body["model"])
+        if len(calls) == 2:
+            return web.Response(text="<html>private gateway</html>", status=413)
+        return web.json_response({"code": "0", "output": {"choices": [{"message": {"content": [{"image": value}]}}]}})
+
+    async def run():
+        async with server(handler, unused_tcp_port) as base:
+            provider = _provider(base_url=base + "/api/v1", qwen_extra_parameters={"response_format": "b64_json"})
+            assert await provider.edit_images("红色", "qwen-image-3.0", [source]) == [source]
+            with pytest.raises(RuntimeError, match="413") as error:
+                await provider.edit_images("蓝色", "qwen-image-3.0", [source])
+            assert "private" not in str(error.value) and not error.value.retryable
+            with pytest.raises(RuntimeError, match="Base64"):
+                provider._decode_data_url("data:image/png;base64,not-an-image")
+        assert len(calls) == 2
+
+    asyncio.run(run())
+
+
+def test_kling_uses_requested_watermarked_image_and_keeps_accepted_id_on_download_failure(monkeypatch) -> None:
+    provider = _provider(watermark=True)
+    calls = []
+
+    async def request(method, url, **kwargs):
+        calls.append(method)
+        if method == "POST":
+            return {"output": {"task_id": "remote-test"}}
+        assert url.endswith("/tasks/remote-test")
+        item = {"image": "https://example.invalid/plain", "watermark_image": "https://example.invalid/watermarked"}
+        return {"output": {"task_status": "SUCCEEDED", "choices": [{"message": {"content": [item]}}]}}
+
+    async def fail_download(url):
+        assert url == "https://example.invalid/watermarked"
+        raise TimeoutError()
+
+    monkeypatch.setattr(provider, "_request_json", request)
+    monkeypatch.setattr(provider, "_download_image", fail_download)
+    with pytest.raises(RuntimeError, match="remote-test") as error:
+        asyncio.run(provider.generate_images("蓝天", "kling/kling-v4-image-generation"))
+    assert calls == ["POST", "GET"]
+    assert not error.value.retryable and not error.value.allow_fallback
 
 
 def test_qwen_3_uses_model_resolution_override_for_both_task_types() -> None:
@@ -598,6 +815,7 @@ def test_router_automatically_recognizes_aliyun_task_capabilities() -> None:
     """阿里云已知模型应在任务提交前自动识别文生图/图生图能力。"""
 
     config = _config_module().DrawpicConfig()
+    config.aliyun.base_url = "https://workspace.example/api/v1"
     config.aliyun.models += [
         "qwen-image-edit",
         "z-image-turbo",
@@ -757,8 +975,13 @@ def test_draw_service_passes_source_urls_only_to_aliyun_adapter() -> None:
         def require_platform_for_model(self, *_args: Any, **_kwargs: Any):
             return self.provider, self.provider_name
 
+        def resolve_model_request_timeout_seconds(self, model: str) -> int:
+            return 10
+
     async def _run() -> None:
         source_urls = ["https://cdn.example/source.png"]
+        source = _source_png()
+        assert png_bytes != source
         aliyun_provider = _AliyunProvider()
         aliyun_service = draw_module.DrawService.__new__(draw_module.DrawService)
         aliyun_service.ctx = _Context()
@@ -774,7 +997,7 @@ def test_draw_service_passes_source_urls_only_to_aliyun_adapter() -> None:
             prompt="保持主体",
             task_id="task-1",
             task_type="edit_image",
-            source_image_bytes_list=[png_bytes],
+            source_image_bytes_list=[source],
             source_image_urls=source_urls,
             matched_message_id="msg-1",
         )
@@ -795,7 +1018,7 @@ def test_draw_service_passes_source_urls_only_to_aliyun_adapter() -> None:
             prompt="保持主体",
             task_id="task-2",
             task_type="edit_image",
-            source_image_bytes_list=[png_bytes],
+            source_image_bytes_list=[source],
             source_image_urls=source_urls,
             matched_message_id="msg-1",
         )
@@ -810,6 +1033,7 @@ def test_draw_service_rejects_unsupported_draw_during_attempt_build() -> None:
     _bootstrap_plugin_package()
     draw_module = import_module(f"{_PKG_NAME}.src.maimai_drawpic.application.drawing")
     config = _config_module().DrawpicConfig()
+    config.aliyun.base_url = "https://workspace.example/api/v1"
     config.aliyun.models = ["qwen-image-edit"]
     service = draw_module.DrawService.__new__(draw_module.DrawService)
     service.router = _provider_router_class()(config)

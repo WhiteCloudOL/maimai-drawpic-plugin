@@ -1,11 +1,13 @@
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Tuple, cast
 
-from ...domain.models.openai_profiles import OPENAI_COMPATIBILITY_MODES, normalize_openai_mode
 from ...domain.models.aliyun_profiles import resolve_aliyun_model_profile
+from ...domain.models.novelai_catalog import validate_character_prompts
+from ...domain.models.openai_profiles import OPENAI_COMPATIBILITY_MODES, normalize_openai_mode
 from ...domain.parameters import negative_prompt_option_parts, parse_key_value_options, v4_negative_prompt_option
 from ...domain.configuration.models import DrawpicConfig, OpenAICompatibilityMode
 from ...domain.configuration.platforms.common import NegativePromptConfig
+from ...domain.configuration.platforms.novelai import NovelAIModelConfig
 from ...domain.styles import deduplicate_negative_prompt
 from .types import ImageProvider, OpenAIModelRoute
 from .construction import ProviderConstructionMixin
@@ -75,13 +77,19 @@ class ProviderRouter(ProviderConstructionMixin, ModelCatalogMixin, TaskCapabilit
 
         normalized_mode = normalize_openai_mode(mode)
         if normalized_mode in OPENAI_COMPATIBILITY_MODES:
-            return normalized_mode  # type: ignore[return-value]
+            return cast(OpenAICompatibilityMode, normalized_mode)
 
         if model:
             route = self.resolve_openai_model_route(model)
             if route is not None:
                 return self._normalize_openai_compatibility_mode(route.compatibility_mode)
         return self._normalize_openai_compatibility_mode(self.config.openai.default_openai_compatibility_mode)
+
+    def resolve_model_request_timeout_seconds(self, model: str) -> int:
+        """MiniMax 的长任务有独立的实例超时，其余平台使用绘图通用设置。"""
+        if self.get_model_provider(model) == "minimax":
+            return self.config.minimax.request_timeout_seconds
+        return self.resolve_request_timeout_seconds()
 
     def resolve_request_timeout_seconds(self) -> int:
         """解析最终使用的请求超时时间。"""
@@ -157,9 +165,10 @@ class ProviderRouter(ProviderConstructionMixin, ModelCatalogMixin, TaskCapabilit
     def resolve_v4_negative_prompt(self, model: str) -> Optional[Dict[str, Any]]:
         """角色反向词只从当前 NAI 实例读取，关闭时连同旧扩展参数一起忽略。"""
 
-        if not self.get_negative_prompt_config(model).negative_prompt_enabled:
-            return None
-        return v4_negative_prompt_option(self._negative_prompt_extra_parameters(model))
+        enabled = self.get_negative_prompt_config(model).negative_prompt_enabled
+        options = self._negative_prompt_extra_parameters(model)
+        validate_character_prompts(model, options, include_negative=enabled)
+        return v4_negative_prompt_option(options) if enabled else None
 
     def _negative_prompt_extra_parameters(self, model: str) -> Dict[str, Any]:
         """只读取当前实例、当前模型协议实际使用的扩展参数。"""
@@ -219,6 +228,13 @@ class ProviderRouter(ProviderConstructionMixin, ModelCatalogMixin, TaskCapabilit
         if normalized_model == "nai-diffusion-furry-3" and resolved_mode != "furry":
             return "nai-diffusion-3"
         return normalized_model
+
+    def novelai_selection(self, preferred: str = "") -> Tuple[str, NovelAIModelConfig]:
+        """命令展示与执行采用同一个 NAI 模型及其所属平台的默认参数。"""
+        if self.get_model_provider(preferred) == "novelai":
+            return preferred, self.config.novelai
+        models = self.get_novelai_models()
+        return (models[0], self.config.novelai) if models else ("", NovelAIModelConfig())
 
     def get_default_novelai_model(self) -> str:
         """返回 NAI 指令使用的默认模型。"""

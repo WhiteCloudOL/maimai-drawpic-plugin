@@ -3,6 +3,7 @@
 from maibot_sdk import Field
 from typing import List, Literal
 
+from ...models.agnes_profiles import DEFAULT_AGNES_BASE_URL
 from .common import NegativePromptConfig
 
 
@@ -14,7 +15,7 @@ class AgnesModelConfig(NegativePromptConfig):
 
     enabled: bool = Field(default=True, json_schema_extra={"label": "启用 Agnes 平台", "order": -1})
     base_url: str = Field(
-        default="https://apihub.agnes-ai.com/v1",
+        default=DEFAULT_AGNES_BASE_URL,
         json_schema_extra={"label": "Agnes 基础 URL", "hint": "填写 API 地址，不是控制台或文档地址。", "order": 0},
     )
     api_key: str = Field(
@@ -52,7 +53,7 @@ class AgnesModelConfig(NegativePromptConfig):
     )
     response_format: Literal["b64_json", "url"] = Field(
         default="b64_json",
-        json_schema_extra={"label": "响应格式", "hint": "自动使用 Agnes 要求的嵌套参数格式。", "order": 6},
+        json_schema_extra={"label": "响应格式", "hint": "可直接返回图片数据，或返回临时下载链接。", "order": 6},
     )
     extra_parameters: List[str] = Field(
         default=[],

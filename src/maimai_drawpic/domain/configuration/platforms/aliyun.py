@@ -80,9 +80,9 @@ class AliyunModelConfig(NegativePromptConfig):
     )
     qwen_prompt_extend_mode: AliyunPromptExtendMode = Field(
         default="direct",
-        description="千问 3.0 提示词改写方式",
+        description="千问 2.1 和 3.0 提示词改写方式",
         json_schema_extra={
-            "label": "千问 3.0 改写模式（可选）",
+            "label": "千问 2.1 / 3.0 改写模式（可选）",
             "hint": "direct 支持文生图和图生图；agent 仅支持文生图",
             "options": ["direct", "agent"],
             "order": 7,
@@ -90,10 +90,10 @@ class AliyunModelConfig(NegativePromptConfig):
     )
     qwen_enable_thinking: bool = Field(
         default=True,
-        description="千问 3.0 是否开启思考模式",
+        description="千问 2.1 和 3.0 是否开启思考模式",
         json_schema_extra={
-            "label": "千问 3.0 思考模式（可选）",
-            "hint": "可选，仅在 prompt_extend=true 时生效，会增加生成耗时",
+            "label": "千问 2.1 / 3.0 思考模式（可选）",
+            "hint": "仅在开启提示词智能改写后生效，会增加生成耗时",
             "order": 8,
         },
     )
@@ -129,7 +129,7 @@ class AliyunModelConfig(NegativePromptConfig):
         description="单次阿里百炼请求生成图片数量上限",
         json_schema_extra={
             "label": "单次图片数量",
-            "hint": "插件当前默认请求 1 张；这里限制工具未来传入 n 时的最大值",
+            "hint": "默认 1 张。可灵组图的数量单独设置。",
             "order": 12,
         },
     )
@@ -157,26 +157,26 @@ class AliyunModelConfig(NegativePromptConfig):
         description="可灵输出宽高比",
         json_schema_extra={
             "label": "可灵宽高比（可选）",
-            "hint": "可选值：16:9、9:16、1:1",
-            "options": ["16:9", "9:16", "1:1"],
+            "hint": "V3 支持 16:9、9:16、1:1。V4 还支持自动比例等更多选项",
+            "options": ["16:9", "9:16", "1:1", "auto", "2:3", "3:4", "4:3", "3:2", "21:9"],
             "order": 15,
         },
     )
     kling_resolution: str = Field(
-        default="1k",
+        default="auto",
         description="可灵输出分辨率档位",
         json_schema_extra={
             "label": "可灵分辨率（可选）",
-            "hint": "普通 V3 支持 1k/2k，Omni 还支持 4k",
-            "options": ["1k", "2k", "4k"],
+            "hint": "auto 默认 V3 使用 1k，V4 使用 2k。V3 Omni 和 V4 可选 4k",
+            "options": ["auto", "1k", "2k", "4k"],
             "order": 16,
         },
     )
     kling_result_type: AliyunKlingResultType = Field(
         default="single",
-        description="可灵 Omni 输出模式",
+        description="可灵 V3 Omni 和 V4 输出模式",
         json_schema_extra={
-            "label": "可灵 Omni 输出模式（可选）",
+            "label": "可灵输出模式（可选）",
             "hint": "single=独立图片，series=具有连续性的分镜组图",
             "options": ["single", "series"],
             "order": 17,
@@ -184,10 +184,10 @@ class AliyunModelConfig(NegativePromptConfig):
     )
     kling_series_amount: int = Field(
         default=4,
-        description="可灵 Omni 组图输出数量",
+        description="可灵 V3 Omni 和 V4 组图输出数量",
         json_schema_extra={
-            "label": "可灵 Omni 组图数量（可选）",
-            "hint": "可选，仅 result_type=series 时生效，范围 2 到 9",
+            "label": "可灵组图数量（可选）",
+            "hint": "仅组图生效。V3 Omni 支持 2 到 9 张，V4 支持 2 到 10 张",
             "order": 18,
         },
     )
@@ -241,7 +241,7 @@ class AliyunModelConfig(NegativePromptConfig):
         description="是否在调用阿里百炼提供商前将提示词改写为英文",
         json_schema_extra={
             "label": "英文提示词改写",
-            "hint": "开启后会调用 MaiBot replyer 模型，将非英文提示词改写为英文单词和 NovelAI 友好的英文标点。使用 NovelAI/StableDiffusion 兼容模型时必须开启，否则可能生图失败",
+            "hint": "开启后先将提示词改写为英文。千问等模型可直接使用中文。",
             "order": 24,
         },
     )

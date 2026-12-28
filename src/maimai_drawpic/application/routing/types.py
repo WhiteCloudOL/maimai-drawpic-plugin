@@ -1,8 +1,8 @@
-from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, List, Literal, Protocol, Union, runtime_checkable
 
 from ...domain.configuration.platforms.common import NegativePromptConfig
-from ...infrastructure.providers.openai import OpenaiImage
+from ...infrastructure.providers.openai import OpenAIEndpointCache, OpenaiImage
 
 ProviderName = Literal["agnes", "aliyun", "openai", "google", "zhipu", "minimax", "volcengine", "siliconflow", "novelai", "comfyui"]
 
@@ -26,7 +26,7 @@ class OpenAIModelRoute:
     display_model: str
     upstream_model: str
     instance_name: str
-    api_key: str
+    api_key: str = field(repr=False)
     base_url: str
     compatibility_mode: str
     default_size: str
@@ -39,15 +39,27 @@ class OpenAIModelRoute:
     max_images: int
     extra_parameters: dict[str, Any]
     rewrite_prompt_to_english: bool
-    negative_prompt_config: NegativePromptConfig
+    negative_prompt_config: NegativePromptConfig = field(repr=False)
+    endpoint_cache: OpenAIEndpointCache = field(default_factory=OpenAIEndpointCache, compare=False, repr=False)
+
+
+ImageResponse = Union[Awaitable[List[bytes]], List[bytes]]
 
 
 class ImageProvider(Protocol):
-    async def generate_images(self, prompt: str, model: str, n: int = 1) -> list[bytes]:
+    def generate_images(self, prompt: str, model: str, n: int = 1, /) -> ImageResponse:
         """根据文本提示生成图片。"""
 
-    async def edit_images(self, prompt: str, model: str, image_bytes_list: list[bytes], n: int = 1) -> list[bytes]:
+    def edit_images(self, prompt: str, model: str, image_bytes_list: List[bytes], n: int = 1, /) -> ImageResponse:
         """基于一张或多张输入图片执行编辑。"""
+
+
+@runtime_checkable
+class UrlImageEditor(Protocol):
+    def edit_images_with_urls(
+        self, prompt: str, model: str, images: List[bytes], urls: List[str], n: int, /
+    ) -> ImageResponse:
+        """在输入图片顺序不变的情况下传入对应的原始地址。"""
 
 
 class RoutedOpenAIImage:

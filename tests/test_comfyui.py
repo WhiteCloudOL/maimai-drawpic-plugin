@@ -52,6 +52,7 @@ def test_local_official_upload_prompt_history_and_view_contract(tmp_path, unused
     async def run():
         calls, posted, queries = [], [], []
         raw = image_bytes()
+        result = image_bytes("#aa5510")
 
         async def handler(request):
             calls.append((request.method, request.path))
@@ -73,13 +74,13 @@ def test_local_official_upload_prompt_history_and_view_contract(tmp_path, unused
                 }})
             assert request.path == "/view"
             assert dict(request.query) == {"filename": "result 1.png", "subfolder": "run folder", "type": "output"}
-            return web.Response(body=raw, content_type="image/png")
+            return web.Response(body=result, content_type="image/png")
 
         async with server(handler, unused_tcp_port) as endpoint:
             provider = configured(tmp_path)
             provider.base_url = endpoint
             actual = await provider.edit_images("changed", "comfyui", [raw]) if edit else await provider.generate_images("changed", "comfyui")
-            assert actual == [raw]
+            assert actual == [result]
         assert len(posted) == 1 and posted[0]["6"]["inputs"]["text"] == "changed"
         assert posted[0]["3"]["inputs"]["seed"] == 18446744073709551615
         assert posted[0]["10"]["inputs"]["image"] == ("uploads/renamed.png" if edit else "old.png")
@@ -157,6 +158,144 @@ def test_prompt_targets_cannot_overwrite_each_other_or_links(tmp_path):
     linked["6"]["inputs"]["text"] = ["11", 0]
     with pytest.raises(ValueError, match="连线"):
         provider._get_node_inputs(linked, "6", "text", "提示词")
+
+
+@pytest.mark.parametrize("target", ["prompt", "seed"])
+def test_source_image_cannot_overwrite_text_or_seed(tmp_path, monkeypatch, target):
+    provider = configured(tmp_path)
+    provider.i2i_image_node_id, provider.image_input_name = ("6", "text") if target == "prompt" else ("3", "seed")
+
+    async def unexpected(*args):
+        pytest.fail("conflicts must be rejected before upload")
+
+    monkeypatch.setattr(provider, "_upload_image", unexpected)
+    with pytest.raises(ValueError, match="同一个节点输入"):
+        provider.validate_task_configuration("edit_image")
+    with pytest.raises(ValueError, match="同一个节点输入"):
+        asyncio.run(provider.edit_images("moon", "comfyui", [image_bytes()]))
+
+
+def test_comfy_never_selects_input_as_generated_result(tmp_path):
+    provider = configured(tmp_path)
+    images = [{"type": "input", "filename": "reference.png"}]
+    history = {"outputs": {"10": {"images": images}}}
+    with pytest.raises(errors.ProviderResultError, match="没有输出图片"):
+        provider._extract_image_descriptors(history, "sample")
+    images.append({"type": "temp", "filename": "preview.png"})
+    assert provider._extract_image_descriptors(history, "sample") == [
+        {"type": "temp", "filename": "preview.png", "subfolder": ""},
+    ]
+
+
+@pytest.mark.parametrize("suffix", ["[input]", "[output]", "[temp]"])
+def test_comfy_output_name_cannot_change_storage(tmp_path, suffix):
+    provider = configured(tmp_path)
+    history = {"outputs": {"9": {"images": [{"type": "output", "filename": f"source.png {suffix}"}]}}}
+    with pytest.raises(errors.ProviderResultError, match="存储区"):
+        provider._extract_image_descriptors(history, "sample")
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_comfy_accepted_receipt_polls_same_job_and_keeps_only_final_images(tmp_path, unused_tcp_port, saved):
+    async def run():
+        calls = []
+        temp = {"filename": "preview.png", "type": "temp"}
+        final = {"filename": "final.png", "type": "output"}
+        history_path = "/history/known-id"
+
+        async def handler(request):
+            calls.append(request.path)
+            if request.path == "/prompt":
+                return web.json_response({"prompt_id": "known-id", "number": 1}, status=202)
+            if request.path == history_path:
+                running = calls.count(history_path) == 1
+                return web.json_response({"known-id": {
+                    "status": {"status_str": "running" if running else "success", "completed": not running},
+                    "outputs": {
+                        "7": {"images": [temp]},
+                        "8": {"images": [] if running or not saved else [final, final]},
+                    },
+                }})
+            assert request.path == "/view" and request.query["filename"] == "final.png"
+            return web.Response(body=image_bytes(), content_type="image/png")
+
+        async with server(handler, unused_tcp_port) as endpoint:
+            provider = configured(tmp_path)
+            provider.base_url = endpoint
+            provider.poll_interval_seconds = 0.001
+            graph = workflow()
+            graph["8"] = {"class_type": "SaveImage", "inputs": {"images": ["7", 0]}}
+            if saved:
+                assert await provider._execute_workflow(graph, "文生图") == [image_bytes()]
+            else:
+                with pytest.raises(errors.ProviderSubmittedError, match="没有输出图片") as caught:
+                    await provider._execute_workflow(graph, "文生图")
+                assert caught.value.remote_task_id == "known-id"
+        assert calls == ["/prompt", history_path, history_path] + (["/view"] if saved else [])
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("phase", ["upload", "prompt", "history", "result"])
+def test_comfy_business_error_never_uses_stale_image_or_submits_twice(tmp_path, unused_tcp_port, phase):
+    async def run():
+        paths = []
+
+        async def handler(request):
+            paths.append(request.path)
+            if request.path == "/upload/image":
+                await request.read()
+                return web.json_response({"type": "input", "name": "input.png", "success": phase != "upload"})
+            if request.path == "/prompt":
+                return web.json_response({"prompt_id": "known-id", "error": "declined" if phase == "prompt" else None})
+            assert request.path == "/history/known-id"
+            return web.json_response({"success": phase != "history", "known-id": {
+                "success": phase != "result", "outputs": {"7": {"images": [{"filename": "stale.png"}]}},
+            }})
+
+        async with server(handler, unused_tcp_port) as endpoint:
+            provider = configured(tmp_path)
+            provider.base_url = endpoint
+            with pytest.raises(errors.ProviderResultError) as raised:
+                await provider.edit_images("sun", "comfyui", [image_bytes()])
+        assert not raised.value.retryable and not raised.value.allow_fallback
+        assert paths == ["/upload/image", "/prompt", "/history/known-id"][:{"upload": 1, "prompt": 2}.get(phase, 3)]
+        if phase != "upload":
+            assert raised.value.remote_task_id == "known-id"
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("part", ["../other", "..\\other", "/root", "C:\\other"])
+def test_comfy_rejects_paths_outside_storage(tmp_path, part):
+    provider = configured(tmp_path)
+    with pytest.raises(errors.ProviderResultError):
+        provider._image_location("result.png", part)
+    with pytest.raises(errors.ProviderResultError):
+        provider._image_location(part, "")
+
+
+def test_download_timeout_respects_remaining_budget_and_retains_prompt_id(tmp_path, monkeypatch):
+    provider = configured(tmp_path)
+    provider.request_timeout_seconds = 0.04
+    posts = []
+
+    async def request(method, path, **kwargs):
+        if method == "POST":
+            posts.append(path)
+            return {"prompt_id": "sample"}
+        return {"sample": {"outputs": {"9": {"images": [{"filename": "result.png"}]}}}}
+
+    async def slow_download(*args):
+        await asyncio.sleep(1)
+        pytest.fail("download exceeded timeout")
+
+    monkeypatch.setattr(provider, "_request_json", request)
+    monkeypatch.setattr(provider, "_download_image", slow_download)
+    with pytest.raises(errors.ProviderSubmittedError, match="下载图片超时") as failure:
+        asyncio.run(provider._execute_workflow(workflow(), "文生图"))
+    assert failure.value.remote_task_id == "sample" and not failure.value.outcome_unknown
+    assert posts == ["/prompt"]
 
 
 @pytest.mark.parametrize("invalid", [{"nodes": []}, {"6": {"inputs": {"text": "test"}}}, {"6": {"class_type": "CLIPTextEncode", "inputs": []}}])

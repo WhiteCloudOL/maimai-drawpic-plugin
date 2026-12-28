@@ -1,14 +1,15 @@
 """MiniMax 官方协议测试：仅本地 HTTP 与内存图片，不使用真实密钥。"""
 
-from importlib import import_module
-from test_model_discovery import server
-from test_workspace import _PACKAGE, DrawpicConfig, image_bytes, make_plugin as make_plugin
-from unittest.mock import AsyncMock, Mock
 from aiohttp import web
+from importlib import import_module
+from unittest.mock import Mock
 import asyncio
 import base64
 import json
 import pytest
+
+from test_model_discovery import server
+from test_workspace import _PACKAGE, DrawpicConfig, image_bytes, make_plugin as make_plugin
 
 profiles = import_module(f"{_PACKAGE}.src.maimai_drawpic.domain.models.minimax_profiles")
 minimax = import_module(f"{_PACKAGE}.src.maimai_drawpic.infrastructure.providers.minimax")
@@ -138,6 +139,18 @@ def test_real_h3_balance_error_shape_and_diagnostics_redaction():
     assert "fixture-id" in str(failure)
 
 
+@pytest.mark.parametrize("code", ["2056", "2057", "2061", "2066", "2067", "2068", "2069"])
+def test_plan_errors_and_timeouts_do_not_trigger_a_paid_retry(code: str) -> None:
+    failure = client()._error(429, {"error": {"code": code}})
+    assert not failure.retryable and not failure.allow_fallback
+    assert failure.outcome_unknown == (code == "2066")
+
+
+def test_legacy_rate_limit_with_usage_must_not_resubmit() -> None:
+    failure = client()._error(200, {"base_resp": {"status_code": 1002}, "usage": {"generated_images": 1}})
+    assert not failure.retryable and not failure.allow_fallback and failure.outcome_unknown
+
+
 def test_partial_failure_preserves_success_and_invalid_base64_is_not_retried():
     async def run():
         provider = client()
@@ -152,7 +165,7 @@ def test_partial_failure_preserves_success_and_invalid_base64_is_not_retried():
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("mode", ["complete", "interrupted", "quota", "duplicate"])
+@pytest.mark.parametrize("mode", ["complete", "interrupted", "quota", "duplicate", "partial_then_429"])
 def test_sse_order_failures_and_terminal_errors(unused_tcp_port, monkeypatch, mode):
     async def run():
         calls = []
@@ -165,6 +178,8 @@ def test_sse_order_failures_and_terminal_errors(unused_tcp_port, monkeypatch, mo
                           {"type":"image_generation.partial_succeeded","image_index":0,"url":"https://example.test/first"}]
                 if mode == "duplicate":
                     events.append(events[0])
+                if mode == "partial_then_429":
+                    events = [events[0], {"type": "error", "error": {"http_code": 429, "code": "1002"}}]
                 if mode != "interrupted":
                     events.append({"type":"image_generation.completed","request_id":"fixture-id","usage":{"generated_images":2}})
             raw = (": keepalive\r\n\r\n" + "".join("event: " + event["type"] + "\r\ndata: " + json.dumps(event) + "\r\n\r\n" for event in events)).encode()
@@ -185,12 +200,38 @@ def test_sse_order_failures_and_terminal_errors(unused_tcp_port, monkeypatch, mo
                 assert len(await provider.generate_images("test", "MiniMax-H3-Image")) == 2
                 assert downloaded == ["https://example.test/first", "https://example.test/second"]
             else:
-                expected = {"interrupted":errors.ProviderOutcomeUnknown,"quota":errors.ProviderRequestError,"duplicate":errors.ProviderResultError}[mode]
-                with pytest.raises(expected):
+                expected = {
+                    "interrupted": errors.ProviderOutcomeUnknown, "quota": errors.ProviderRequestError,
+                    "duplicate": errors.ProviderResultError, "partial_then_429": errors.ProviderResultError,
+                }[mode]
+                with pytest.raises(expected) as failure:
                     await provider.generate_images("test", "MiniMax-H3-Image")
+                assert not failure.value.retryable and not failure.value.allow_fallback
                 assert not downloaded
         assert len(calls) == 1
     asyncio.run(run())
+
+
+def test_minimax_content_and_partial_failure_classification() -> None:
+    provider = client()
+    failure = provider._error(422, {"error": {"code": None, "type": "image_blocked"}})
+    assert failure.rejected and failure.code == "image_blocked"
+    assert not failure.allow_fallback and not failure.retryable
+    assert provider._error(422, {"data": [{"error": {"code": "1027"}}]}).rejected
+    assert not provider._error(422, {"detail": [{"msg": "invalid parameter"}]}).rejected
+    assert not provider._error(500, {"error": {"code": 1002}}).retryable
+    with pytest.raises(errors.ProviderRequestError) as blocked:
+        asyncio.run(provider._extract_images({
+            "id": "test-id", "base_resp": {"status_code": 0},
+            "data": {"image_urls": []}, "metadata": {"failed_count": "2", "success_count": 0},
+        }, h3=False))
+    assert blocked.value.rejected and "test-id" in str(blocked.value)
+
+
+def test_minimax_base64_size_is_checked_before_encoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(minimax, "MAX_JSON_BYTES", 10)
+    with pytest.raises(ValueError, match="编码后"):
+        client()._source_images([b"12345678"], h3=True)
 
 
 def test_workspace_instance_isolation_registry_and_proxy_rules(make_plugin):
@@ -201,12 +242,16 @@ def test_workspace_instance_isolation_registry_and_proxy_rules(make_plugin):
             entry = next(item for item in (await plugin.workspace_bootstrap())["catalog"] if item["kind"] == "minimax")
             assert entry["defaults"]["models"] == ["MiniMax-H3-Image"]
             assert not entry["model_discovery"] and entry["model_presets"] == list(profiles.MINIMAX_MODELS)
-            assert "不是在线模型目录" in entry["model_presets_hint"]
+            assert "以账号权限为准" in entry["model_presets_hint"]
             for name, n in (("MiniMax_A",1),("MiniMax_B",2)):
-                result = await plugin.workspace_provider_save(json.dumps({"kind":"minimax","name":name,"config":{"api_key":"fixture-"+name,"n":n,"area":"1K"}}), plugin._platform_store.revision)
+                result = await plugin.workspace_provider_save(json.dumps({"kind":"minimax","name":name,"config":{
+                    "api_key":"fixture-"+name,"n":n,"area":"1K","request_timeout_seconds":600 * n,
+                }}), plugin._platform_store.revision)
                 assert result["saved"]
             router = plugin._require_router()
             assert router.get_model_provider("MiniMax_A/MiniMax-H3-Image") == "minimax"
+            assert router.resolve_model_request_timeout_seconds("MiniMax_A/MiniMax-H3-Image") == 600
+            assert router.resolve_model_request_timeout_seconds("MiniMax_B/MiniMax-H3-Image") == 1200
             a, _ = router.require_platform_for_model("MiniMax_A/MiniMax-H3-Image")
             b, _ = router.require_platform_for_model("MiniMax_B/MiniMax-H3-Image")
             assert a.provider is not b.provider and a.provider.values["n"] == 1 and b.provider.values["n"] == 2

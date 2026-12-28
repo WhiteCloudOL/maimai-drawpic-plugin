@@ -1,7 +1,10 @@
 from __future__ import annotations
 
+from copy import deepcopy
 from io import BytesIO
-from typing import Any, Optional
+from lzma import LZMAError
+from typing import Any, Dict, List, NoReturn, Optional, Union
+from urllib.parse import urlsplit
 import aiohttp
 import asyncio
 import base64
@@ -10,11 +13,14 @@ import random
 import re
 import time
 import zipfile
+import zlib
 
 from ..media.collection import bounded_results, current_budget, decode_result_base64
-from ..media.images import detect_image_dimensions
-from ...domain.errors import ProviderResultError
-from .requests import generation_submission
+from ..media.images import check_output_dimensions, detect_image_dimensions
+from ...domain.errors import ProviderOutcomeUnknown, ProviderRequestError, ProviderResultError, ProviderSubmittedError
+from ...domain.models.novelai_catalog import validate_character_prompts
+from .requests import encode_json_body, generation_submission, validate_submission
+from .responses import BLOCKED_STATES, FAILED_STATES, PENDING_STATES, non_result_item
 from ..http import provider_response_error, sanitized_log_args
 from ..media.downloads import download_image
 from ..http import HttpProxySettings, MAX_PROVIDER_RESPONSE_BYTES, read_response_bytes, sanitize_provider_text
@@ -51,7 +57,7 @@ class NovelAIImage:
         api_key: str,
         base_url: str = "https://image.novelai.net",
         logger: Any | None = None,
-        request_timeout_seconds: int = 20,
+        request_timeout_seconds: int = 150,
         width: int = 832,
         height: int = 1216,
         model_size_overrides: dict[str, str] | None = None,
@@ -77,7 +83,7 @@ class NovelAIImage:
         skip_image_url_ip_check: bool = False,
     ) -> None:
         self.api_key = api_key
-        self.base_url = base_url.rstrip("/")
+        self.base_url = base_url.strip().rstrip("/").removesuffix("/ai/generate-image")
         self.logger = logger
         self.request_timeout_seconds = request_timeout_seconds
         self.width = int(width)
@@ -145,6 +151,7 @@ class NovelAIImage:
         """构建 NovelAI 图片请求体。"""
 
         width, height = size_override if size_override is not None else self._resolve_size(model)
+        check_output_dimensions(width, height)
         normalized_model = model.strip().lower()
         is_v3_model = self._is_v3_model(normalized_model)
         is_v4_model = self._is_v4_model(normalized_model)
@@ -205,7 +212,22 @@ class NovelAIImage:
             noise_schedule = self.v4_noise_schedule if is_v4_model else self.noise_schedule
         if noise_schedule:
             parameters["noise_schedule"] = noise_schedule
-        parameters.update(self.extra_parameters)
+        # 用户扩展可指定角色与构图，源图、尺寸和生成数量由本次任务控制。
+        extra = dict(self.extra_parameters)
+        validate_character_prompts(normalized_model, extra)
+        if extra.pop("stream", False):
+            raise ValueError("NovelAI 图片接口不支持流式结果")
+        for key in ("width", "height", "n_samples", "image"):
+            extra.pop(key, None)
+        if (is_v4_model or is_v5_model) and "v4_prompt" in extra:
+            structured = deepcopy(extra.pop("v4_prompt"))
+            if not isinstance(structured, dict) or not isinstance(structured.get("caption", {}), dict):
+                raise ValueError("NovelAI v4_prompt 及其 caption 必须是 JSON 对象")
+            caption = structured.setdefault("caption", {})
+            caption.setdefault("base_caption", effective_prompt)
+            caption.setdefault("char_captions", [])
+            parameters["v4_prompt"].update(structured)
+        parameters.update(extra)
         if self.uc_preset is None:
             # None 表示实例关闭反向词，扩展参数也不能重新启用旧版 UC 预设。
             parameters.pop("ucPreset", None)
@@ -258,7 +280,7 @@ class NovelAIImage:
         """按模型追加 NovelAI 官方质量标签。"""
 
         suffix = _QUALITY_SUFFIX_BY_MODEL.get(model, "")
-        if not self.quality_toggle or not suffix or suffix.lower() in prompt.lower():
+        if not self.quality_toggle or not suffix:
             return prompt
         if self._is_v3_model(model):
             return "|".join(self._append_quality_suffix(part, suffix) for part in prompt.split("|"))
@@ -274,6 +296,8 @@ class NovelAIImage:
     def _append_quality_suffix(prompt: str, suffix: str) -> str:
         """在提示词权重后缀之前添加质量标签。"""
 
+        if suffix.casefold() in prompt.casefold():
+            return prompt
         stripped_prompt = prompt.rstrip()
         weight_match = re.search(r"(:-?\d+(?:\.\d+)?)$", stripped_prompt)
         weight_suffix = weight_match.group(1) if weight_match is not None else ""
@@ -303,6 +327,10 @@ class NovelAIImage:
         parameters["legacy_v3_extend"] = False
         parameters["dynamic_thresholding"] = False
         parameters.setdefault("cfg_rescale", 0)
+
+        if is_v3_model:
+            parameters.pop("v4_prompt", None)
+            parameters.pop("v4_negative_prompt", None)
 
         if is_v5_model:
             for key in _V5_UNSUPPORTED_PARAMETER_KEYS:
@@ -369,9 +397,11 @@ class NovelAIImage:
 
         size = self.model_size_overrides.get(model.strip(), "")
         if not size:
-            return max(self.width, 1), max(self.height, 1)
+            if self.width <= 0 or self.height <= 0:
+                raise ValueError("NovelAI 模型尺寸必须为正整数")
+            return self.width, self.height
 
-        normalized_size = size.replace("*", "x").lower()
+        normalized_size = size.replace("*", "x").replace("×", "x").lower()
         if "x" not in normalized_size:
             raise ValueError(f"NovelAI 模型尺寸必须为 宽x高：{size}")
         width_text, height_text = normalized_size.split("x", maxsplit=1)
@@ -400,14 +430,17 @@ class NovelAIImage:
         """使用合法源图尺寸或配置尺寸提交一次请求，不因上游错误自动重绘。"""
 
         default_size = self._resolve_size(model)
-        source_size = await asyncio.to_thread(self._detect_image_size, image_bytes)
-        # 官方尺寸要求边长为 64 的倍数；不合法的源图尺寸不向上游试错。
-        size = source_size if source_size and all(edge % 64 == 0 for edge in source_size) else default_size
+        # 显式的模型尺寸优先。自动沿用源图时只选取边长为 64 倍数的尺寸。
+        size = default_size
+        if model.strip() not in self.model_size_overrides:
+            source_size = await asyncio.to_thread(self._detect_image_size, image_bytes)
+            if source_size and all(edge % 64 == 0 for edge in source_size):
+                size = source_size
         payload = self._build_payload(prompt=prompt, model=model, action="img2img", n=n, size_override=size)
-        encoded = await asyncio.to_thread(base64.b64encode, image_bytes)
+        encoded = await asyncio.to_thread(lambda: base64.b64encode(image_bytes).decode("ascii"))
         payload["parameters"].update(
             {
-                "image": encoded.decode("ascii"),
+                "image": encoded,
                 "strength": self.img2img_strength,
                 "noise": self.img2img_noise,
             }
@@ -434,26 +467,38 @@ class NovelAIImage:
     async def _post_generation(self, url: str, payload: dict[str, Any]) -> tuple[bytes, str]:
         """发送 NovelAI 图片请求并保留二进制响应。"""
 
-        start_time = time.time()
+        parsed = urlsplit(url)
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.query or parsed.fragment):
+            raise ValueError("NovelAI 基础 URL 需要有效的 HTTP(S) 服务地址，不能带凭据、查询或片段")
+        encoded = await encode_json_body(payload)
+        start_time = time.monotonic()
         timeout = aiohttp.ClientTimeout(total=self.request_timeout_seconds)
         async with aiohttp.ClientSession(timeout=timeout, **self.proxy_settings.aiohttp_session_kwargs()) as session:
+            validate_submission()
             async with session.post(
                 url,
                 headers=self._build_headers(),
-                json=payload,
+                data=encoded,
                 allow_redirects=False,
                 **self.proxy_settings.aiohttp_request_kwargs(),
             ) as response:
-                duration = time.time() - start_time
+                duration = time.monotonic() - start_time
                 content = await read_response_bytes(
                     response, max_bytes=MAX_PROVIDER_RESPONSE_BYTES if response.status in {200, 201} else 64 * 1024
                 )
                 content_type = response.headers.get("Content-Type", "")
+                if response.status == 202:
+                    try:
+                        receipt = json.loads(content)
+                    except (ValueError, RecursionError):
+                        receipt = None
+                    self._raise_pending(receipt if isinstance(receipt, dict) else {})
                 if response.status not in {200, 201}:
                     error_preview = sanitize_provider_text(
                         content[:1200].decode("utf-8", errors="replace"), self.api_key
                     )
-                    self._log_error(
+                    self._log_warning(
                         "NovelAI 图片接口失败: status=%s duration=%.2fs url=%s response_preview=%s",
                         response.status,
                         duration,
@@ -471,21 +516,24 @@ class NovelAIImage:
         """从 NovelAI 官方 zip、兼容 JSON 或直接图片响应中提取图片。"""
 
         normalized_content_type = content_type.lower()
-        if "application/json" in normalized_content_type:
+        if "application/json" in normalized_content_type or "+json" in normalized_content_type:
             try:
                 response = await asyncio.to_thread(json.loads, content)
-            except Exception as exc:
-                raise RuntimeError(f"NovelAI JSON 响应解析失败：{exc}") from exc
+            except (ValueError, RecursionError):
+                raise ProviderResultError("NovelAI 返回的 JSON 格式无效") from None
             return await self._extract_images_from_json(response)
 
-        if zipfile.is_zipfile(BytesIO(content)):
-            return await asyncio.to_thread(self._extract_images_from_zip, content)
+        if "application/zip" in normalized_content_type or content.startswith(b"PK"):
+            try:
+                return await asyncio.to_thread(self._extract_images_from_zip, content)
+            except (zipfile.BadZipFile, ValueError, EOFError, OSError, zlib.error, LZMAError, NotImplementedError):
+                raise ProviderResultError("NovelAI 返回的压缩包不完整或已损坏") from None
 
         if normalized_content_type.startswith("image/"):
             return [current_budget().accept(content)]
 
         response_preview = sanitize_provider_text(content[:1200].decode("utf-8", errors="replace"), self.api_key)
-        raise RuntimeError(f"NovelAI 响应不是可解析的图片、zip 或 JSON，response_preview={response_preview}")
+        raise ProviderResultError(f"NovelAI 未返回可用图片、ZIP 或 JSON。{response_preview}")
 
     @bounded_results
     def _extract_images_from_zip(self, content: bytes) -> list[bytes]:
@@ -496,78 +544,112 @@ class NovelAIImage:
             for file_info in image_zip.infolist():
                 if file_info.is_dir():
                     continue
-                filename = file_info.filename.lower()
+                filename = file_info.filename.lower().replace("\\", "/")
                 if not filename.endswith((".png", ".jpg", ".jpeg", ".webp")):
                     continue
+                parts = filename.split("/")
+                if (any(part.startswith(".") or part in {"__macosx", "input", "reference", "preview", "thumbnail"}
+                        for part in parts[:-1])
+                        or re.match(r"^(?:\.|(?:input|reference|preview|thumbnail)(?:[-_]\d+)?\.)", parts[-1])):
+                    continue
+                if file_info.flag_bits & 1:
+                    raise ProviderResultError("NovelAI 返回了加密 ZIP，无法读取图片")
                 if file_info.file_size > current_budget().available():
                     raise ProviderResultError("NovelAI zip 图片超过剩余结果预算，未重新生成")
                 with image_zip.open(file_info) as member:
                     image_bytes_list.append(current_budget().accept(member.read(current_budget().available() + 1)))
 
         if not image_bytes_list:
-            raise RuntimeError("NovelAI zip 响应中没有可用图片文件")
+            raise ProviderResultError("NovelAI ZIP 响应中没有可用图片文件")
         return image_bytes_list
 
     @bounded_results
-    async def _extract_images_from_json(self, response: dict[str, Any]) -> list[bytes]:
-        """从 NovelAPI 兼容 JSON 响应中提取图片。"""
+    async def _extract_images_from_json(self, response: Union[Dict[str, Any], List[Any]]) -> List[bytes]:
+        """读取官方 images[].image 以及 NovelAPI 兼容 JSON 响应。"""
 
-        image_bytes_list: list[bytes] = []
+        image_bytes_list: List[bytes] = []
         for item in self._iter_json_image_items(response):
-            if isinstance(item, str):
-                extracted = await self._extract_image_from_string(item)
-                if extracted is not None:
-                    image_bytes_list.append(extracted)
-            elif isinstance(item, dict):
-                image_base64 = item.get("b64_json") or item.get("image_base64") or item.get("data")
-                if isinstance(image_base64, str) and image_base64:
-                    extracted = await self._extract_image_from_string(image_base64)
-                    if extracted is not None:
-                        image_bytes_list.append(extracted)
-                        continue
-                image_url = item.get("url") or item.get("image") or item.get("image_url")
-                if isinstance(image_url, str) and image_url:
-                    extracted = await self._extract_image_from_string(image_url)
-                    if extracted is not None:
-                        image_bytes_list.append(extracted)
+            value = item
+            if isinstance(item, dict):
+                self._check_json_result(item)
+                if non_result_item(item):
+                    continue
+                value = next(
+                    (item[key] for key in ("image", "b64_json", "image_base64", "url", "image_url", "data")
+                     if isinstance(item.get(key), str) and item[key]),
+                    None,
+                )
+            if not isinstance(value, str) or not value:
+                raise ProviderResultError("NovelAI 图片结果条目无效")
+            image_bytes_list.append(await self._extract_image_from_string(value))
 
         if not image_bytes_list:
-            response_preview = sanitize_provider_text(response, self.api_key)
-            raise RuntimeError(f"NovelAPI JSON 响应中没有可用图片数据，response_preview={response_preview}")
+            raise ProviderResultError("NovelAI JSON 响应中没有可用图片数据")
         return image_bytes_list
 
-    @staticmethod
-    def _iter_json_image_items(response: dict[str, Any]) -> list[Any]:
+    def _check_json_result(self, response: Dict[str, Any]) -> None:
+        """网关返回错误时，不能把同时回显的输入图当作生成结果。"""
+
+        status = str(response.get("status", "")).strip().casefold()
+        code = str(response.get("statusCode", response.get("code", "")))
+        error = response.get("error")
+        if status in BLOCKED_STATES or response.get("blocked") is True:
+            raise ProviderRequestError(200, "content_filter", "NovelAI 拒绝了图片请求")
+        if (
+            response.get("error") or response.get("success") is False
+            or status in FAILED_STATES or re.fullmatch("[45][0-9]{2}", status)
+            or re.fullmatch("[45][0-9]{2}", code)
+        ):
+            detail = response.get("message") or error or "未提供错误说明"
+            message = f"NovelAI 图片请求失败：{sanitize_provider_text(detail, self.api_key)}"
+            if isinstance(error, dict):
+                code = str(error.get("code") or error.get("type") or code)
+            failure = ProviderRequestError(200, sanitize_provider_text(code, self.api_key), message)
+            if failure.rejected:
+                raise failure
+            raise ProviderResultError(message)
+        if status in PENDING_STATES or code == "202":
+            self._raise_pending(response)
+        if response.get("task_id") and not any(response.get(key) for key in ("data", "images", "output", "image")):
+            self._raise_pending(response)
+
+    def _raise_pending(self, response: Dict[str, Any]) -> NoReturn:
+        """兼容网关可能只返回异步收据，保留已受理状态。"""
+
+        task_id = response.get("task_id") or response.get("taskId") or response.get("job_id") or response.get("id")
+        if task_id:
+            raise ProviderSubmittedError(
+                "NovelAI", sanitize_provider_text(task_id, self.api_key), "尚未返回最终图片", outcome_unknown=True,
+            )
+        raise ProviderOutcomeUnknown("NovelAI 已受理请求，尚未返回最终图片，未重新提交")
+
+    def _iter_json_image_items(self, response: Union[Dict[str, Any], List[Any]]) -> List[Any]:
         """兼容常见图片 JSON 响应字段。"""
 
+        if isinstance(response, list):
+            return response
+        if not isinstance(response, dict):
+            raise ProviderResultError("NovelAI JSON 响应必须为对象或列表")
+        self._check_json_result(response)
+        if non_result_item(response):
+            return []
         for key in ("data", "images", "output"):
             value = response.get(key)
-            if isinstance(value, list):
-                return value
-            if isinstance(value, dict):
-                nested_items = NovelAIImage._iter_json_image_items(value)
-                if nested_items:
-                    return nested_items
-        image = response.get("image") or response.get("url") or response.get("b64_json")
-        if image:
-            return [image]
-        return []
+            if isinstance(value, (dict, list)):
+                return self._iter_json_image_items(value)
+        return [response]
 
     @bounded_results
-    async def _extract_image_from_string(self, value: str) -> bytes | None:
+    async def _extract_image_from_string(self, value: str) -> bytes:
         """从字符串中提取图片字节。"""
 
-        if value.startswith("data:image/") and ";base64," in value:
-            _prefix, image_base64 = value.split(";base64,", maxsplit=1)
-            return await asyncio.to_thread(decode_result_base64, image_base64)
         if value.startswith("http://") or value.startswith("https://"):
             return await self._download_image(value)
-        try:
-            return await asyncio.to_thread(decode_result_base64, value)
-        except ProviderResultError:
-            raise
-        except Exception:
-            return None
+        if value.startswith("data:image/"):
+            _, _, value = value.partition(";base64,")
+        if not value:
+            raise ProviderResultError("NovelAI 图片 Base64 为空或格式无效")
+        return await asyncio.to_thread(decode_result_base64, value, validate=True)
 
     async def _download_image(self, url: str) -> bytes:
         """下载 URL 形式返回的图片。"""
@@ -589,8 +671,3 @@ class NovelAIImage:
         """记录警告日志。"""
         if self.logger is not None:
             self.logger.warning(message, *sanitized_log_args(args, self.api_key))
-
-    def _log_error(self, message: str, *args: Any) -> None:
-        """记录错误日志。"""
-        if self.logger is not None:
-            self.logger.error(message, *sanitized_log_args(args, self.api_key))

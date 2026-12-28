@@ -1,13 +1,14 @@
 """只读获取平台模型目录，不生成图片，不返回鉴权信息。"""
 
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Tuple
 from urllib.parse import urlsplit
 import aiohttp
 import asyncio
 
+from .gemini import DEFAULT_GOOGLE_BASE_URL
 from .openai import OpenaiImage
 from ..http import HttpProxySettings, read_response_json, read_response_text, sanitize_provider_text
-from ...domain.models.discovery import is_image_candidate, is_supported_aliyun_image
+from ...domain.models.discovery import MAX_MODEL_ID_LENGTH, is_image_candidate, is_supported_aliyun_image
 
 
 DISCOVERY_KINDS = frozenset({"openai", "agnes", "google", "aliyun", "siliconflow", "volcengine"})
@@ -25,12 +26,14 @@ def _endpoint(kind: str, values: Dict[str, Any]) -> str:
     base = values.get("base_url", "").strip().rstrip("/")
     if kind == "siliconflow":
         base = "https://api.siliconflow.cn/v1"
+    elif kind == "google" and not base:
+        base = DEFAULT_GOOGLE_BASE_URL
     parsed = urlsplit(base)
     if (
         parsed.scheme not in {"http", "https"}
         or not parsed.hostname
-        or parsed.username
-        or parsed.password
+        or parsed.username is not None
+        or parsed.password is not None
         or parsed.query
         or parsed.fragment
     ):
@@ -45,6 +48,12 @@ def _endpoint(kind: str, values: Dict[str, Any]) -> str:
     return base + "/models"
 
 
+def discovery_origin(kind: str, values: Dict[str, Any]) -> Tuple[str, str, int]:
+    """只按实际访问的协议、主机和有效端口判断密钥能否沿用。"""
+    address = urlsplit(_endpoint(kind, values))
+    return address.scheme, address.hostname or "", address.port if address.port is not None else (443 if address.scheme == "https" else 80)
+
+
 def _models(kind: str, data: Any, api_key: str) -> List[Dict[str, Any]]:
     if not isinstance(data, list):
         raise ValueError("模型接口响应格式无效：缺少模型列表")
@@ -53,10 +62,10 @@ def _models(kind: str, data: Any, api_key: str) -> List[Dict[str, Any]]:
         if not isinstance(item, dict):
             raise ValueError("模型接口返回了无效的模型记录")
         identifier = item.get("name" if kind == "google" else "model" if kind == "aliyun" else "id")
-        if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > 300:
+        if not isinstance(identifier, str) or not identifier.strip() or len(identifier) > MAX_MODEL_ID_LENGTH:
             raise ValueError("模型接口返回了无效或过长的模型 ID")
         identifier = identifier.strip().removeprefix("models/") if kind == "google" else identifier.strip()
-        if api_key in identifier or any(ord(char) < 32 for char in identifier):
+        if not identifier or api_key in identifier or any(ord(char) < 32 for char in identifier):
             raise ValueError("模型接口返回了无效的模型 ID")
         if kind == "aliyun" and not is_supported_aliyun_image(identifier):
             continue

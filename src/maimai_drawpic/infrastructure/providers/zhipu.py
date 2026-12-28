@@ -1,14 +1,18 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Dict, Set
 import aiohttp
 import asyncio
 import time
 
-from .requests import generation_submission
+from ...domain.errors import ProviderRequestError, ProviderResultError
+from ...domain.models.zhipu_profiles import validate_zhipu_payload
+from .requests import generation_submission, validate_submission
+from .responses import non_result_item, require_final_result
 from ..media.collection import bounded_results, decode_result_base64
 from ..http import provider_response_error, sanitized_log_args
 from ..media.downloads import download_image
+from ..media.images import check_requested_size
 from ..http import (
     HttpProxySettings,
     read_response_json,
@@ -78,8 +82,26 @@ class ZhipuImage:
         payload["watermark_enabled"] = self.watermark_enabled
         if self.user_id:
             payload["user_id"] = self.user_id
-        payload.update(self.extra_parameters)
+        # 保留自定义参数，但不能切换实际调用的模型或替换已审核的提示词。
+        protected = {"model", "prompt", "response_format", "user", "n", "image", "images", "image_url", "input_image"}
+        payload.update({key: value for key, value in self.extra_parameters.items() if key not in protected})
+        validate_zhipu_payload(payload)
+        check_requested_size(payload.get("size"))
         return payload
+
+    def _request_error(self, status: int, raw_error: str | Dict[str, Any]) -> ProviderRequestError:
+        """智谱用数字业务码区分安全拒绝、配额和临时限流。"""
+
+        error = provider_response_error(status, raw_error, self.api_key, "智谱图片接口拒绝")
+        if error.code == "1301":
+            error.rejected = True
+            error.retryable = error.allow_fallback = error.outcome_unknown = False
+        elif status == 429 and error.code in {
+            "1113", "1308", "1309", "1310", "1311", "1313", "1314", "1315", "1316", "1317", "1318",
+            "1319", "1320", "1321",
+        }:
+            error.retryable = False
+        return error
 
     def _build_headers(self) -> dict[str, str]:
         """构建请求头。"""
@@ -96,6 +118,7 @@ class ZhipuImage:
         start_time = time.time()
         timeout = aiohttp.ClientTimeout(total=self.request_timeout_seconds)
         async with aiohttp.ClientSession(timeout=timeout, **self.proxy_settings.aiohttp_session_kwargs()) as session:
+            validate_submission()
             async with session.post(
                 url,
                 headers=self._build_headers(),
@@ -114,8 +137,13 @@ class ZhipuImage:
                         url,
                         error_text[:1200],
                     )
-                    raise provider_response_error(response.status, raw_error, self.api_key, "zhipu 图片接口拒绝")
+                    raise self._request_error(response.status, raw_error)
                 response_json = await read_response_json(response)
+                if not isinstance(response_json, dict):
+                    raise ProviderResultError("智谱图片响应格式错误，缺少结果对象")
+                if response_json.get("error") or response_json.get("code") not in (None, 0, "0", 200, "200", ""):
+                    detail = {key: response_json[key] for key in ("error", "code", "message") if key in response_json}
+                    raise self._request_error(response.status, detail)
                 data_count = len(response_json.get("data", [])) if isinstance(response_json.get("data"), list) else 0
                 self._log_debug(
                     "智谱接口成功: status=%s duration=%.2fs data_count=%s", response.status, duration, data_count
@@ -127,28 +155,37 @@ class ZhipuImage:
         """从接口响应中提取图片。"""
 
         data = response.get("data")
+        filters = response.get("content_filter")
+        if isinstance(filters, list) and filters and (
+            not data or any(isinstance(item, dict) and item.get("blocked") is True for item in filters)
+        ):
+            raise ProviderRequestError(200, "content_filter", "智谱返回内容安全拦截，未提供可发送的图片")
         if not isinstance(data, list):
-            response_preview = sanitize_provider_text(response, self.api_key)
-            self._log_error("智谱响应解析失败: 未找到 data 列表，response_preview=%s", response_preview)
-            raise RuntimeError(f"智谱响应中未找到 data 字段，response_preview={response_preview}")
+            raise ProviderResultError("智谱响应中未找到图片列表，未重新生成")
 
+        require_final_result(response, "智谱")
         image_bytes_list: list[bytes] = []
+        seen: Set[str] = set()
         for item in data:
-            if not isinstance(item, dict):
+            if not isinstance(item, dict) or non_result_item(item):
                 continue
+            if item.get("error"):
+                raise self._request_error(200, {"error": item["error"]})
 
+            require_final_result(item, "智谱")
             image_base64 = item.get("b64_json")
             if isinstance(image_base64, str) and image_base64:
                 image_bytes_list.append(await asyncio.to_thread(decode_result_base64, image_base64))
                 continue
 
             image_url = item.get("url")
-            if isinstance(image_url, str) and image_url:
+            if isinstance(image_url, str) and image_url and image_url not in seen:
+                seen.add(image_url)
                 image_bytes_list.append(await self._download_image(image_url))
 
         if not image_bytes_list:
             self._log_error("智谱响应解析失败: data 存在但没有可用图片数据")
-            raise RuntimeError("智谱响应中没有可用图片数据")
+            raise ProviderResultError("智谱响应中没有可用图片数据")
         return image_bytes_list
 
     async def _download_image(self, url: str) -> bytes:

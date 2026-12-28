@@ -25,7 +25,7 @@ class PluginSectionConfig(PluginConfigBase):
         },
     )
     config_version: str = Field(
-        default="2.58.0",
+        default="2.59.0",
         description="配置版本",
         json_schema_extra={
             "hint": "配置版本",
@@ -78,7 +78,7 @@ class GeneralConfig(PluginConfigBase):
         description="是否允许其他插件调用公开联动 API",
         json_schema_extra={
             "label": "插件联动 API",
-            "hint": "默认开启。关闭后拒绝其他插件调用所有公开绘图 API；工作台、聊天命令和 AI 工具仍可使用。已受理任务继续执行。",
+            "hint": "关闭后其他插件无法调用绘图接口。工作台和聊天绘图仍可使用，已受理的任务继续执行。",
             "order": -1,
         },
     )
@@ -87,7 +87,7 @@ class GeneralConfig(PluginConfigBase):
         description="群聊访问规则：黑名单拒绝列表中的群聊，白名单仅允许列表中的群聊",
         json_schema_extra={
             "label": "群聊名单模式",
-            "hint": "默认黑名单，空列表允许所有群聊；白名单空列表禁止所有群聊。管理员同样受此规则限制。",
+            "hint": "黑名单留空允许所有群聊，白名单留空禁止所有群聊。管理员也受限制。",
             "order": 0,
         },
     )
@@ -96,7 +96,7 @@ class GeneralConfig(PluginConfigBase):
         description="群聊访问名单，填写群号或 QQ 官方群 OpenID",
         json_schema_extra={
             "label": "群聊名单",
-            "hint": "每项填写一个群号；QQ 官方适配器填写群 OpenID。无需填写 stream_id 或会话哈希，不填写群内成员 QQ 号。",
+            "hint": "每项填一个群号。使用 QQ 官方适配器时填群 OpenID。",
             "order": 1,
         },
     )
@@ -105,7 +105,7 @@ class GeneralConfig(PluginConfigBase):
         description="私聊访问规则：黑名单拒绝列表中的用户，白名单仅允许列表中的用户",
         json_schema_extra={
             "label": "私聊名单模式",
-            "hint": "默认黑名单，空列表允许所有私聊；白名单空列表禁止所有私聊。只影响私聊，不限制该用户在群聊中使用。",
+            "hint": "黑名单留空允许所有私聊，白名单留空禁止所有私聊。这里的限制只对私聊生效。",
             "order": 2,
         },
     )
@@ -114,7 +114,7 @@ class GeneralConfig(PluginConfigBase):
         description="私聊访问名单，填写 QQ 号或 QQ 官方用户 OpenID",
         json_schema_extra={
             "label": "私聊名单",
-            "hint": "每项填写一个 QQ 号；QQ 官方适配器填写用户 OpenID。无需填写 stream_id 或会话哈希，OpenID 按原样匹配。",
+            "hint": "每项填一个 QQ 号。使用 QQ 官方适配器时填用户 OpenID，注意大小写。",
             "order": 3,
         },
     )
@@ -145,7 +145,7 @@ class GeneralConfig(PluginConfigBase):
         description="生图备选模型名称。首选模型调用失败或未返回图片时，后台任务会自动尝试该模型；留空表示不启用",
         json_schema_extra={
             "label": "生图备选模型",
-            "hint": "首选模型调用失败或未返回图片时自动尝试；需填写已在下方任一平台模型列表中配置的模型名，留空表示不启用",
+            "hint": "首选模型确认未受理且允许切换时尝试。留空不启用。",
             "order": 1,
             "hidden": True,
         },
@@ -156,7 +156,7 @@ class GeneralConfig(PluginConfigBase):
         description="生图备选模型列表，按顺序尝试；旧单个备选模型自动迁入此列表",
         json_schema_extra={
             "label": "生图备选模型",
-            "hint": "按需添加并通过上移、下移调整优先级。每个模型的重试次数用尽后再切换到下一个；留空表示不启用备选模型。",
+            "hint": "按从上到下的顺序尝试，可用上下按钮排序。任务已受理或结果不明时不会切换。",
             "order": 1,
         },
     )
@@ -167,7 +167,7 @@ class GeneralConfig(PluginConfigBase):
         description="同一模型发生明确可安全重试的失败时额外重试的次数；审核拒绝、结果处理失败和受理状态不确定均不重绘",
         json_schema_extra={
             "label": "最多重试次数",
-            "hint": "默认额外重试 1 次，可选 0～5 次。仅限连接未建立、明确限流等可安全重试的失败；审核拒绝、结果下载失败或远端状态不确定时停止，不自动重绘。",
+            "hint": "默认额外重试 1 次，可设 0～5 次。仅在连接未建立、明确限流等情况下重试。审核拒绝、下载失败或受理状态不明时停止。",
             "order": 1.5,
         },
     )
@@ -221,7 +221,7 @@ class GeneralConfig(PluginConfigBase):
         description="聊天命令返回形式，可选择图片或文本",
         json_schema_extra={
             "label": "命令返回形式",
-            "hint": "图片=使用粉色图片模板回复命令；文本=直接发送纯文本回复",
+            "hint": "选择用图片卡片或纯文字回复绘图命令。",
             "options": ["图片", "文本"],
             "order": 3,
         },
@@ -231,7 +231,7 @@ class GeneralConfig(PluginConfigBase):
         description="成功投递生成图片后，通过 Host 同步到当前会话的 MaiSaka 历史",
         json_schema_extra={
             "label": "生成图片同步到会话历史",
-            "hint": "默认关闭。开启后视觉 Planner 可查看已发送的生成图，文本 Planner 使用图片描述，可能增加视觉上下文和后台识图开销。仅生成不投递的任务与命令回复卡片不受影响。",
+            "hint": "让机器人在后续对话中看到已发送的作品或图片描述，可能增加识图开销。仅保存在工作台的作品和命令卡片不受影响。",
             "order": 3.25,
         },
     )
@@ -240,7 +240,7 @@ class GeneralConfig(PluginConfigBase):
         description="是否主动向会话发送非命令绘图的失败状态和简要原因。关闭后报错记入日志，不发送失败通知；聊天命令始终即时通知",
         json_schema_extra={
             "label": "失败通知附带原因",
-            "hint": "关闭时不向聊天发送工具绘图的报错，错误保留在日志；开启时发送简短原因。聊天命令的错误始终即时通知。",
+            "hint": "关闭后绘图失败只记入日志，开启后向目标会话发送简短原因。聊天命令始终即时通知。",
             "order": 3.5,
         },
     )
@@ -249,7 +249,7 @@ class GeneralConfig(PluginConfigBase):
         description="是否启用权限管理。启用后，仅插件管理员可设置首选模型、切换兼容模式、NAI mode 或画师标签，以及修改用户次数",
         json_schema_extra={
             "label": "启用权限管理",
-            "hint": "启用后，首选模型设置、兼容模式、NAI mode、NAI 画师标签和次数管理命令仅允许插件管理员使用",
+            "hint": "开启后，仅插件管理员可通过命令更改模型、兼容模式、NAI 模式、画师标签或剩余次数。",
             "order": 4,
         },
     )
@@ -276,7 +276,7 @@ class GeneralConfig(PluginConfigBase):
         description="群聊次数重置周期：daily / weekly / monthly / once",
         json_schema_extra={
             "label": "群聊次数周期",
-            "hint": "daily=每日，weekly=每周，monthly=每月，once=一次性不自动重置",
+            "hint": "按服务器当地时间，在每天、每周一或每月 1 日的零点重置。一次性额度不会自动重置。",
             "order": 7,
         },
     )
@@ -303,7 +303,7 @@ class GeneralConfig(PluginConfigBase):
         description="私聊次数重置周期：daily / weekly / monthly / once",
         json_schema_extra={
             "label": "私聊次数周期",
-            "hint": "daily=每日，weekly=每周，monthly=每月，once=一次性不自动重置",
+            "hint": "按服务器当地时间，在每天、每周一或每月 1 日的零点重置。一次性额度不会自动重置。",
             "order": 10,
         },
     )
@@ -451,6 +451,8 @@ class GeneralConfig(PluginConfigBase):
     @field_validator("prompt_review_prompt", "image_review_prompt")
     @classmethod
     def normalize_review_template(cls, value: str, info: ValidationInfo) -> str:
+        if info.field_name is None:
+            raise ValueError("缺少审核模板字段名")
         return upgrade_review_template(info.field_name, value)
 
     @field_validator("prompt_rewrite_model", "prompt_review_model", "image_review_model")
