@@ -10,9 +10,10 @@ import base64
 import json
 import re
 
+from ...domain.errors import ProviderResultError
 from ...domain.task_errors import TaskRequestError
-from ..media.images import check_image_dimensions, stored_image_format
-from ..media.collection import validate_result_images
+from ..media.images import MAX_IMAGE_BYTES, check_image_dimensions, check_output_dimensions, stored_image_format
+from ..media.collection import MAX_RESULT_IMAGES, validate_result_images
 from .atomic import write_json_atomically
 from .retention import ArtifactRetention
 from ..concurrency import synchronized
@@ -39,7 +40,8 @@ class ImageResultStore:
         if not (root / task_id).exists() and (self.legacy_root / task_id).exists():
             root = self.legacy_root
         path = root / task_id
-        if root.is_symlink() or path.is_symlink() or not path.resolve().is_relative_to(root.resolve()):
+        if (root.is_symlink() or root.is_junction() or path.is_symlink() or path.is_junction()
+                or not path.resolve().is_relative_to(root.resolve())):
             raise ValueError("图片目录不安全")
         return path
 
@@ -48,7 +50,8 @@ class ImageResultStore:
         with Image.open(BytesIO(raw)) as original:
             check_image_dimensions(original)
             original.draft("RGB", (edge, edge))
-            image = ImageOps.exif_transpose(original).convert("RGBA" if "A" in original.getbands() else "RGB")
+            has_alpha = "A" in original.getbands() or "transparency" in original.info
+            image = ImageOps.exif_transpose(original).convert("RGBA" if has_alpha else "RGB")
             image.thumbnail((edge, edge))
             quality = 85
             while True:
@@ -58,61 +61,107 @@ class ImageResultStore:
                     return output.getvalue()
                 if quality > 45:
                     quality -= 10
+                elif image.size == (1, 1):
+                    raise ValueError("预览文件大小超出限制")
                 else:
                     image.thumbnail((max(1, image.width * 3 // 4), max(1, image.height * 3 // 4)))
 
     @synchronized
     def save(self, task_id: str, images: List[bytes]) -> int:
-        # 先压缩并计算精确占用，再为整个任务预留容量，避免估算导致误清理或超限。
-        validate_result_images(images)
-        prepared = []
-        for raw in images:
-            extension = stored_image_format(raw)
-            prepared.append((extension, raw, self._preview(raw, 320, 15000), self._preview(raw, 1400, 280000)))
-        incoming = sum(len(raw) + len(thumb) + len(preview) for _, raw, thumb, preview in prepared) + 2048 * len(images)
-        self.retention.prune_results(
-            {task_id} | (self.protected_tasks() if self.protected_tasks is not None else set()), incoming
-        )
+        # 先检查目标归属，已有结果不能参与替换或被容量清理。
         directory = self._directory(task_id)
-        directory.mkdir(parents=True, exist_ok=False)
+        if directory.exists():
+            raise FileExistsError("任务图片目录已存在")
+        if not images:
+            raise ValueError("任务没有可保存的图片")
+        try:
+            validate_result_images(images, decode=False)
+        except ProviderResultError as exc:
+            raise ValueError(str(exc)) from exc
         records = []
-        for index, (extension, raw, thumb, preview) in enumerate(prepared):
-            filename = f"{index}.{extension}"
-            (directory / filename).write_bytes(raw)
-            (directory / f"{index}.thumb.webp").write_bytes(thumb)
-            (directory / f"{index}.preview.webp").write_bytes(preview)
-            with Image.open(BytesIO(raw)) as image:
-                records.append(
-                    {
-                        "file": filename,
-                        "width": image.width,
-                        "height": image.height,
-                        "size": len(raw),
-                        "mime": f"image/{'jpeg' if extension in {'jpg', 'jpeg'} else extension}",
-                    }
-                )
-        write_json_atomically(directory / "manifest.json", {"images": records})
+        with self.retention.stage_result(directory, self.protected_tasks) as staging:
+            for index, raw in enumerate(images):
+                extension = stored_image_format(raw)
+                filename = f"{index}.{extension}"
+                (staging / filename).write_bytes(raw)
+                (staging / f"{index}.thumb.webp").write_bytes(self._preview(raw, 320, 15000))
+                (staging / f"{index}.preview.webp").write_bytes(self._preview(raw, 1400, 280000))
+                with Image.open(BytesIO(raw)) as image:
+                    records.append({
+                        "file": filename, "width": image.width, "height": image.height,
+                        "size": len(raw), "mime": f"image/{extension}",
+                    })
+            write_json_atomically(staging / "manifest.json", {"images": records})
         return len(records)
+
+    def _records(self, task_id: str) -> List[Dict[str, Any]]:
+        """缓存失效不能使整个任务列表失效，单个损坏的清单只报告该任务的读取错误。"""
+        try:
+            directory = self._directory(task_id)
+            path = directory / "manifest.json"
+            if path.is_symlink():
+                raise ValueError("图片清单路径无效")
+            if not path.exists():
+                return []
+            info = path.stat()
+            if info.st_size > 64 * 1024:
+                raise ValueError("图片清单过大")
+            records = json.loads(path.read_text(encoding="utf-8"))["images"]
+            if not isinstance(records, list) or not 1 <= len(records) <= MAX_RESULT_IMAGES:
+                raise ValueError("图片清单数量无效")
+            expires = datetime.fromtimestamp(info.st_mtime + self.retention.RESULT_MAX_AGE, timezone.utc).isoformat()
+            items = []
+            for index, entry in enumerate(records):
+                if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+                    raise ValueError("图片清单内容无效")
+                filename = entry["file"]
+                if not re.fullmatch(rf"{index}\.(?:png|jpg|jpeg|webp)", filename):
+                    raise ValueError("图片文件名无效")
+                mime = "image/" + filename.split(".")[-1].replace("jpg", "jpeg")
+                if entry.get("mime") != mime or any(type(entry.get(key)) is not int for key in ("size", "width", "height")):
+                    raise ValueError("图片元数据无效")
+                check_output_dimensions(entry["width"], entry["height"])
+                source = directory / filename
+                if (source.is_symlink() or not source.is_file() or not 0 < entry["size"] <= MAX_IMAGE_BYTES
+                        or source.stat().st_size != entry["size"]):
+                    raise ValueError("原图不可读或大小不一致")
+                items.append({"index": index, "expires_at": expires, "file": filename, "mime": mime,
+                              "width": entry["width"], "height": entry["height"], "size": entry["size"]})
+            return items
+        except (OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError) as exc:
+            raise TaskRequestError("RESULT_UNAVAILABLE", "已保存的图片或清单无法读取，请检查本地缓存") from exc
 
     @synchronized
     def images(self, task_id: str) -> List[Dict[str, Any]]:
-        path = self._directory(task_id) / "manifest.json"
-        if not path.exists():
-            return []
-        records = json.loads(path.read_text(encoding="utf-8"))["images"]
-        expires_at = datetime.fromtimestamp(
-            path.stat().st_mtime + self.retention.RESULT_MAX_AGE, timezone.utc
-        ).isoformat()
-        return [
-            {"index": index, "expires_at": expires_at, **{key: value for key, value in item.items() if key != "file"}}
-            for index, item in enumerate(records)
-        ]
+        return [{k: v for k, v in item.items() if k != "file"} for item in self._records(task_id)]
 
     @synchronized
     def preview(self, task_id: str, index: int = 0, thumbnail: bool = False) -> Dict[str, Any]:
         records = self.images(task_id)
+        if not records:
+            raise TaskRequestError("RESULT_EXPIRED", "该任务的图片已过期或未保存")
         if type(index) is not int or not 0 <= index < len(records):
-            raise ValueError("该任务没有这张图片；图片已过期或旧任务未保存图片结果")
+            raise ValueError("图片索引无效")
+        return self._read_preview(task_id, records[index], thumbnail)
+
+    def task_cards(self, task_ids: List[str]) -> List[Dict[str, Any]]:
+        """每个任务只读一次清单，某个缩略图失效时仍返回原图数量。"""
+        cards: List[Dict[str, Any]] = []
+        for task_id in task_ids:
+            card: Dict[str, Any] = {"image_count": 0, "thumbnail": None}
+            try:
+                with self._lock:
+                    images = self.images(task_id)
+                    card["image_count"] = len(images)
+                    if images:
+                        card["thumbnail"] = self._read_preview(task_id, images[0], True)["data_url"]
+            except TaskRequestError as exc:
+                card["cache_warning"] = str(exc)
+            cards.append(card)
+        return cards
+
+    def _read_preview(self, task_id: str, original: Dict[str, Any], thumbnail: bool) -> Dict[str, Any]:
+        index = original["index"]
         suffix = "thumb" if thumbnail else "preview"
         directory = self._directory(task_id)
         path = directory / f"{index}.{suffix}.webp"
@@ -121,11 +170,23 @@ class ImageResultStore:
             # 历史 JPEG 缓存保留读取能力，后续和 WebP 一起参与容量清理。
             path = directory / f"{index}.{suffix}.jpg"
             mime = "image/jpeg"
-        data = path.read_bytes()
+        try:
+            if path.is_symlink() or not path.is_file() or path.stat().st_size > 1024 * 1024:
+                raise ValueError("预览文件不可用")
+            data = path.read_bytes()
+            with Image.open(BytesIO(data)) as image:
+                check_image_dimensions(image)
+                if Image.MIME.get(image.format) != mime:
+                    raise ValueError("预览格式不一致")
+                image.load()
+                width, height = image.size
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise TaskRequestError("RESULT_UNAVAILABLE", "图片预览不可用，请查看原图") from exc
         return {
             "index": index,
             "data_url": f"data:{mime};base64," + base64.b64encode(data).decode("ascii"),
-            **records[index],
+            "width": width, "height": height, "mime": mime, "size": len(data),
+            "expires_at": original["expires_at"], "original": original,
         }
 
     @synchronized
@@ -133,26 +194,28 @@ class ImageResultStore:
         if type(offset) is not int or offset < 0:
             raise ValueError("图片读取偏移无效")
         directory = self._directory(task_id)
-        if not self.images(task_id):
-            raise ValueError("图片结果已清理或不存在")
-        manifest = json.loads((directory / "manifest.json").read_text(encoding="utf-8"))["images"]
+        manifest = self._records(task_id)
+        if not manifest:
+            raise TaskRequestError("RESULT_EXPIRED", "图片结果已清理或不存在")
         if type(index) is not int or not 0 <= index < len(manifest):
             raise ValueError("图片索引无效")
         record = manifest[index]
         filename = record["file"]
-        if Path(filename).name != filename:
-            raise ValueError("图片清单包含不安全路径")
         path = directory / filename
-        if path.is_symlink() or not path.resolve().is_relative_to(directory.resolve()):
-            raise ValueError("图片文件不安全")
-        if path.stat().st_size != record["size"]:
-            raise TaskRequestError("RESULT_UNAVAILABLE", "缓存原图与清单大小不一致")
         if offset >= record["size"]:
             raise ValueError("图片读取偏移超出文件")
-        with path.open("rb") as handle:
-            handle.seek(offset)
-            expected = min(192 * 1024, record["size"] - offset)
-            chunk = handle.read(expected)
+        try:
+            with path.open("rb") as handle:
+                if offset == 0:
+                    with Image.open(handle) as image:
+                        if (Image.MIME.get(image.format) != record["mime"]
+                                or image.size != (record["width"], record["height"])):
+                            raise ValueError("原图与清单不一致")
+                handle.seek(offset)
+                expected = min(192 * 1024, record["size"] - offset)
+                chunk = handle.read(expected)
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError) as exc:
+            raise TaskRequestError("RESULT_UNAVAILABLE", "原图无法读取或与清单不一致") from exc
         if len(chunk) != expected:
             raise TaskRequestError("RESULT_UNAVAILABLE", "缓存原图分块不完整")
         return {

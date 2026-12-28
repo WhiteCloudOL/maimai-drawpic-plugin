@@ -5,11 +5,40 @@ from logging.handlers import QueueHandler, QueueListener, RotatingFileHandler
 from pathlib import Path
 from queue import Empty, Full, Queue
 from threading import Lock
-from typing import Callable, List
+from typing import BinaryIO, Callable, Iterator, List
 import logging
 import re
 
-from ..http import normalize_provider_diagnostic, sanitize_provider_text
+from .redaction import redact_known
+
+
+_LOG_BLOCK_BYTES = 16384
+
+
+def _recent_lines(handle: BinaryIO, position: int) -> Iterator[bytes]:
+    """逆序扫描完整行。旧文件的异常长行不跨块无限拼接，也不回传可能含密钥的片段。"""
+    pending = b""
+    oversized = False
+    while position > 0:
+        size = min(position, _LOG_BLOCK_BYTES)
+        position -= size
+        handle.seek(position)
+        parts = handle.read(size).split(b"\n")
+        if oversized:
+            if len(parts) == 1:
+                continue
+            parts.pop()
+            oversized = False
+        else:
+            parts[-1] += pending
+        if position:
+            pending = parts.pop(0)
+            if len(pending) > _LOG_BLOCK_BYTES:
+                oversized = True
+                pending = b""
+        for raw in reversed(parts):
+            if raw and len(raw) <= _LOG_BLOCK_BYTES:
+                yield raw
 
 
 class _RedactedFormatter(logging.Formatter):
@@ -18,18 +47,15 @@ class _RedactedFormatter(logging.Formatter):
         self.secrets = secrets
 
     def format(self, record: logging.LogRecord) -> str:
-        text = normalize_provider_diagnostic(super().format(record))
-        for secret in self.secrets():
-            if secret:
-                text = text.replace(secret, "[REDACTED]")
-        return sanitize_provider_text(text)
+        return redact_known(super().format(record), self.secrets())
 
 
 class _BoundedQueueHandler(QueueHandler):
     """Drop newest records under backpressure; never wait for file I/O."""
 
     def __init__(self, secrets: Callable[[], List[str]], capacity: int) -> None:
-        super().__init__(Queue(maxsize=capacity))
+        self.buffer: Queue[logging.LogRecord] = Queue(maxsize=capacity)
+        super().__init__(self.buffer)
         self.setFormatter(_RedactedFormatter(secrets, "%(message)s"))
         self.dropped_records = 0
         self.accepting = True
@@ -76,14 +102,14 @@ class _BoundedQueueListener(QueueListener):
             handler.accepting = False
             while True:
                 try:
-                    self.queue.put_nowait(self._sentinel)
+                    super().enqueue_sentinel()
                     return
                 except Full:
                     try:
-                        self.queue.get_nowait()
+                        handler.buffer.get_nowait()
                     except Empty:
                         continue
-                    self.queue.task_done()
+                    handler.buffer.task_done()
                     handler.dropped_records += 1
         finally:
             handler.release()
@@ -96,6 +122,7 @@ class WorkspaceLogStore:
         self.path = data_dir / "logs" / "drawpic.log"
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.logger = logger
+        self.secrets = secrets
         self.file_handler = RotatingFileHandler(self.path, maxBytes=1024 * 1024, backupCount=3, encoding="utf-8")
         self.file_handler.setFormatter(_RedactedFormatter(secrets))
         self.configure_limit(max_mb)
@@ -166,25 +193,21 @@ class WorkspaceLogStore:
             ).hexdigest()[:24]
             if cursor == revision:
                 return {"lines": [], "cursor": revision, "unchanged": True, "dropped_records": dropped}
-            selected, pending = [], b""
+            selected: List[bytes] = []
+            task_filter = f"task_id={task_id}".encode() if task_id else b""
+            level_filter = f"| {level} |".encode() if level else b""
             with self.path.open("rb") as handle:
-                position = stat.st_size
-                while position > 0 and len(selected) < limit:
-                    size = min(position, 16384)
-                    position -= size
-                    handle.seek(position)
-                    parts = (handle.read(size) + pending).split(b"\n")
-                    pending = parts.pop(0) if position else b""
-                    for raw in reversed(parts):
-                        line = raw.decode("utf-8", errors="replace").rstrip("\r")
-                        if (
-                            line
-                            and (not task_id or f"task_id={task_id}" in line)
-                            and (not level or f"| {level} |" in line)
-                        ):
-                            selected.append(line)
-                            if len(selected) == limit:
-                                break
-            return {"lines": list(reversed(selected)), "total": len(selected), "cursor": revision, "unchanged": False, "dropped_records": dropped}
+                for raw in _recent_lines(handle, stat.st_size):
+                    if task_filter in raw and level_filter in raw and raw != b"\r":
+                        selected.append(raw)
+                        if len(selected) == limit:
+                            break
         finally:
             self.file_handler.release()
+        # 旧日志没有写入时的脱敏保证。离开文件锁后再处理，避免拖延新日志写入。
+        secrets = self.secrets()
+        lines = [
+            redact_known(raw.decode("utf-8", errors="replace").rstrip("\r"), secrets)
+            for raw in reversed(selected)
+        ]
+        return {"lines": lines, "total": len(lines), "cursor": revision, "unchanged": False, "dropped_records": dropped}

@@ -37,7 +37,7 @@ def write_text_atomically(path: Path, text: str) -> None:
         _cleanup_temporary(temporary)
 
 
-def write_json_atomically(path: Path, payload: Any) -> None:
+def write_json_atomically(path: Path, payload: Any, indent: int | None = 2) -> None:
     """将 JSON 数据原子写入目标文件。"""
 
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -53,7 +53,11 @@ def write_json_atomically(path: Path, payload: Any) -> None:
             delete=False,
         ) as temp_file:
             temp_path = Path(temp_file.name)
-            json.dump(payload, temp_file, ensure_ascii=False, indent=2)
+            if indent is None:
+                # 任务快照高频写入，紧凑编码后单次写入；配置文件继续保留原缩进。
+                temp_file.write(json.dumps(payload, ensure_ascii=False, separators=(",", ":")))
+            else:
+                json.dump(payload, temp_file, ensure_ascii=False, indent=indent)
             temp_file.write("\n")
             temp_file.flush()
             os.fsync(temp_file.fileno())

@@ -28,7 +28,7 @@ class DeepSeekSearch:
                 if response.status != 200:
                     text = await read_response_text(response, max_bytes=4 * 1024 * 1024)
                     error = provider_response_error(response.status, text, self.api_key, f"DeepSeek {operation}")
-                    if operation == "fetch" and response.status in {403, 404}:
+                    if operation == "fetch" and (response.status in {403, 404, 408} or 500 <= response.status < 600):
                         raise DeepSeekPageUnavailable("WEB_MATERIAL_UNAVAILABLE", str(error)) from error
                     raise TaskRequestError("WEB_MATERIAL_UNAVAILABLE", str(error)) from error
                 result = await read_response_json(response, max_bytes=4 * 1024 * 1024)
@@ -36,8 +36,11 @@ class DeepSeekSearch:
             raise TaskRequestError("WEB_MATERIAL_UNAVAILABLE", f"DeepSeek {operation} 返回格式无效")
         return result
 
-    async def search(self, query: str, *, max_results: int = 3) -> Dict[str, Any]:
-        return await self._post("search", {"query": query, "count": max_results, "need_content": True})
+    async def search(self, query: str, *, max_results: int = 6) -> Dict[str, Any]:
+        """以文搜图只发送公开对象名称，图片临时链接无需附带 API Key。"""
+        return await self._post("search", {
+            "type": "text_to_image", "query": query, "count": max_results, "need_content": True,
+        })
 
     async def fetch(self, url: str) -> Dict[str, Any]:
         return await self._post("fetch", {"url": url})

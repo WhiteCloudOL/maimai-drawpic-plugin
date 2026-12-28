@@ -17,14 +17,28 @@ async def wait_owned(pending: "asyncio.Task[T]") -> T:
     return pending.result()
 
 
-async def run_owned_thread(function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    """保留取消语义，但先等同步操作完成，再允许生命周期清理或回滚。"""
-    pending = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+async def defer_cancellation(pending: "asyncio.Task[T]") -> T:
+    """传递调用方的取消，但必须先等归属本插件的操作彻底结束。"""
     try:
         return await asyncio.shield(pending)
-    except asyncio.CancelledError:
-        await wait_owned(pending)
+    except asyncio.CancelledError as cancelled:
+        try:
+            await wait_owned(pending)
+        except Exception as exc:
+            # 清理失败仍保留原始取消及其完整异常链。
+            raise cancelled from exc
         raise
+
+
+async def run_owned_thread(function: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    """保留取消语义，但先等同步操作完成，再允许生命周期清理或回滚。"""
+    return await defer_cancellation(asyncio.create_task(asyncio.to_thread(function, *args, **kwargs)))
+
+
+def deadline_passed(deadline: asyncio.Timeout) -> bool:
+    """任务刚好在计时回调运行前返回时，也按实际截止时间判断。"""
+    until = deadline.when()
+    return deadline.expired() or (until is not None and asyncio.get_running_loop().time() >= until)
 
 
 def synchronized(method: Callable) -> Callable:

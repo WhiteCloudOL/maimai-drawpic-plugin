@@ -1,5 +1,5 @@
 """Isolated diagnostics and bounded-log regressions, using fake credentials only."""
-from io import StringIO
+from io import BytesIO, StringIO
 from types import SimpleNamespace
 from threading import Event, Thread
 from test_workspace import _PACKAGE
@@ -51,7 +51,9 @@ def test_pre_admission_errors_are_safe_in_tools_and_chat(method, error_type, not
         def __init__(self):
             self._redactor = redactor
             self.ctx = SimpleNamespace(logger=logging.Logger('tool-test'))
-            self.config = SimpleNamespace(general=module('domain.configuration.models').GeneralConfig(failure_reason_enabled=notify))
+            self._closing = False
+            self.config = module('domain.configuration.models').DrawpicConfig()
+            self.config.general.failure_reason_enabled = notify
             self.sent = []
         def _extract_invocation_context(self, **kwargs):
             return dict(stream_id='mock', user_id='mock', group_id='', platform='mock')
@@ -173,3 +175,108 @@ def test_private_api_expected_error_is_redacted(error_type):
     assert '__workspace_error__' in result
     assert 'bad input' in result['__workspace_error__']
     assert 'FAKE_' not in result['__workspace_error__']
+
+
+@pytest.mark.parametrize("sample", [
+    "Cookie: app=FAKE_PRIVATE; name=FAKE_PRIVATE",
+    "token=FAKE_PRIVATE",
+    "id_token: FAKE_PRIVATE",
+    "sk-FAKE_PRIVATE_EXAMPLEVALUE",
+    "target_id=FAKE_PRIVATE group_id=FAKE_PRIVATE",
+    "stream_id=FAKE_PRIVATE user_id=FAKE_PRIVATE",
+    "user_id='FAKE_PRIVATE name' operator_user_id=FAKE_PRIVATE",
+    "lookup_stream_ids=['first', 'FAKE_PRIVATE']",
+    "session_key=qq:stream:FAKE_PRIVATE quota_key=qq:group:FAKE_PRIVATE",
+    "account_id=FAKE_PRIVATE matched_message_id=FAKE_PRIVATE",
+    {"raw_message": [{"text": "FAKE_PRIVATE"}]},
+    "failed at /home/FAKE_PRIVATE/config.json",
+    r"failed at C:\Users\FAKE_PRIVATE\config.json",
+    {"error": {"message": "invalid", "prompt": "description including FAKE_PRIVATE"}},
+    {"messages": [{"content": "FAKE_PRIVATE"}]},
+])
+def test_public_diagnostic_privacy_for_unregistered_credentials_and_input(sample):
+    text = module("infrastructure.http").sanitize_provider_text(sample)
+    assert "FAKE_PRIVATE" not in text
+
+
+def test_validation_causes_do_not_expose_user_values_or_unknown_dictionary_keys():
+    redaction = module("infrastructure.observability.redaction")
+    ReferenceOptions = module("domain.references").ReferenceOptions
+    logger = logging.Logger("validation")
+    logger.addFilter(redaction.SecretRedactor())
+    output = StringIO()
+    logger.addHandler(logging.StreamHandler(output))
+    cases = [
+        {"self_reference": "FAKE_PRIVATE_INPUT"},
+        {"FAKE_PRIVATE_KEY": "FAKE_PRIVATE_INPUT"},
+        {"self_reference_tags": [dict(FAKE_PRIVATE=True)]},
+    ]
+    for arguments in cases:
+        with pytest.raises(ValueError) as caught:
+            try:
+                ReferenceOptions.model_validate(arguments)
+            except ValueError as error:
+                logger.error("invalid: %s", error, exc_info=True)
+                raise
+        short = redaction.outward_error(SimpleNamespace(), caught.value)
+        assert "FAKE_PRIVATE" not in short and "errors.pydantic" not in short and len(short) < 120
+    assert "FAKE_PRIVATE" not in output.getvalue() and "input_value" not in output.getvalue()
+
+
+def test_task_ids_survive_redaction_in_both_log_handlers(tmp_path):
+    redactor = module("infrastructure.observability.redaction").SecretRedactor()
+    logger = logging.Logger("two-sinks", logging.DEBUG)
+    logger.addFilter(redactor)
+    output = StringIO()
+    logger.addHandler(logging.StreamHandler(output))
+    store = module("infrastructure.observability.logging").WorkspaceLogStore(tmp_path, logger, lambda: [], 1)
+    try:
+        logger.info("task_id=abc123456def quota_key=qq:user:FAKE_PRIVATE account_id=FAKE_PRIVATE")
+        logger.debug("lookup_stream_ids=%s source_message_id=%s", ["first", "FAKE_PRIVATE"], "FAKE_PRIVATE")
+        stream_id = "PRIVATE_EXCEPTION_STREAM"
+        try:
+            raise ValueError("stream_id=" + stream_id)
+        except ValueError:
+            logger.exception("test task_id=abc123456def request_id=test-req-123 HTTP 503")
+    finally:
+        store.close()
+    for text in (output.getvalue(), store.path.read_text(encoding="utf-8")):
+        assert "FAKE_PRIVATE" not in text and "PRIVATE_EXCEPTION_STREAM" not in text
+        assert text.count("task_id=abc123456def") == 2
+        assert "request_id=test-req-123" in text and "HTTP 503" in text
+
+
+def test_workspace_history_redacts_old_records_without_rewriting_or_splitting_lines(tmp_path):
+    logs = module("infrastructure.observability.logging")
+    raw = (
+        b"old | INFO | task_id=abcdef123456 request_id=story-key user_id=FAKE_PRIVATE\r\n"
+        b"oversized | INFO | task_id=abcdef123456 " + b"X" * (logs._LOG_BLOCK_BYTES * 4) +
+        b" FAKE_PRIVATE\n"
+        b"current | INFO | task_id=abcdef123456 old-key https://example.org/item?sig=FAKE_PRIVATE"
+    )
+    path = tmp_path / "logs" / "drawpic.log"
+    path.parent.mkdir()
+    path.write_bytes(raw)
+    store = logs.WorkspaceLogStore(tmp_path, logging.Logger("sample"), lambda: ["old-key"])
+    try:
+        result = store.query("abc", "INFO")
+        assert result["total"] == 2
+        first, last = result["lines"]
+        assert "FAKE_PRIVATE" not in str(result) and "old-key" not in last
+        assert "request_id=story-key" in first and "https://example.org/item" in last
+        assert store.query("abc", "INFO", cursor=result["cursor"])["unchanged"]
+        assert not store.query("abc", "WARNING", cursor=result["cursor"])["lines"]
+    finally:
+        store.close()
+    assert path.read_bytes() == raw
+
+
+@pytest.mark.parametrize("size", [1, 4, 16, 17, 128])
+def test_backward_log_reader_matches_whole_lines(monkeypatch, size):
+    logs = module("infrastructure.observability.logging")
+    monkeypatch.setattr(logs, "_LOG_BLOCK_BYTES", size)
+    values = [b"a", b"", b"b" * size, b"c" * (size + 1), b"d", b"e" * (size * 4), b"f"]
+    for start in range(size):
+        raw = b"\n".join([b"H" * start, *values, b"T" * (size - start)])
+        expected = [line for line in reversed(raw.split(b"\n")) if 0 < len(line) <= size]
+        assert list(logs._recent_lines(BytesIO(raw), len(raw))) == expected

@@ -1,18 +1,21 @@
-from PIL import Image as PILImage
 from dataclasses import dataclass
-from io import BytesIO
+from hashlib import sha256
 from time import monotonic
-from typing import Any
+from typing import Any, Dict, List
 from urllib.parse import urlsplit
+import asyncio
 import base64
 import binascii
+import re
 
-from ...infrastructure.media.images import MAX_IMAGE_BYTES
+from ...infrastructure.media.images import MAX_IMAGE_BYTES, MAX_SOURCE_BYTES, validate_image_bytes
 
 
 _MAX_CACHED_SOURCE_IMAGES = 80
 _MAX_CACHED_SOURCE_BYTES = 256 * 1024 * 1024
 _MAX_SOURCE_IMAGES_PER_MESSAGE = 8
+_MAX_REPLY_MESSAGES = 8
+_MISSING_ATTACHMENT = "本条或引用消息中的图片无法读取，请重新附图"
 # 源图缓存存活时长（秒），超过后按惰性过期清理，避免高频聊天下内存持续增长。
 _SOURCE_IMAGE_CACHE_TTL_SECONDS = 1800
 # 每条消息可能携带多张图片，因此缓存值同时保留 Base64 与适配器原始 URL。
@@ -21,6 +24,7 @@ _SOURCE_IMAGE_CACHE: dict[
     tuple[float, list["SourceImageInput"]],
 ] = {}
 _SOURCE_IMAGE_CACHE_ORDER: list[tuple[str, str]] = []
+_SOURCE_IMAGE_CACHE_REVISION = 0
 
 
 @dataclass(frozen=True, slots=True)
@@ -29,6 +33,36 @@ class SourceImageInput:
 
     base64_data: str
     url: str = ""
+
+
+def _merge_source_images(
+    collected: List[SourceImageInput], indexes: Dict[str, int], sources: List[SourceImageInput],
+) -> None:
+    """按原图去重，保留顺序和可用 URL，限制整条引用链占用的资源。"""
+    for image in sources:
+        index = indexes.get(image.base64_data)
+        if index is None:
+            if len(collected) >= _MAX_SOURCE_IMAGES_PER_MESSAGE:
+                raise ValueError("合并后的源图最多 8 张")
+            if sum(_decoded_size(item.base64_data) for item in collected) + _decoded_size(image.base64_data) > MAX_SOURCE_BYTES:
+                raise ValueError("合并后的源图总大小不能超过 40 MiB")
+            indexes[image.base64_data] = len(collected)
+            collected.append(image)
+        elif not collected[index].url and image.url:
+            collected[index] = image
+
+
+def _decoded_size(value: str) -> int:
+    return len(value) * 3 // 4 - (2 if value.endswith("==") else int(value.endswith("=")))
+
+
+async def decode_source_images(sources: List[SourceImageInput]) -> List[bytes]:
+    """在工作线程解码聊天源图，保持图片与适配器 URL 一一对应。"""
+    if not sources:
+        return []
+    if len(sources) > _MAX_SOURCE_IMAGES_PER_MESSAGE or sum(_decoded_size(item.base64_data) for item in sources) > MAX_SOURCE_BYTES:
+        raise ValueError("合并后的源图最多 8 张、总计 40 MiB")
+    return await asyncio.to_thread(lambda: [decode_image_base64(item.base64_data) for item in sources])
 
 
 def _normalize_stream_ids(*stream_ids: Any) -> list[str]:
@@ -57,7 +91,7 @@ def _normalize_base64_value(value: Any) -> str:
 def _remove_data_url_prefix(value: str) -> str:
     """移除 data URL 前缀，只保留 Base64 数据。"""
 
-    if not value.lower().startswith("data:"):
+    if value[:5].lower() != "data:":
         return value
 
     header, separator, payload = value.partition(",")
@@ -86,13 +120,16 @@ def normalize_image_base64(value: Any) -> str:
     return normalized_value
 
 
-def decode_image_base64(value: Any) -> bytes:
+def decode_image_base64(value: Any, *, decode: bool = True) -> bytes:
     """解码并校验真实图片 Base64。"""
 
-    normalized_value = normalize_image_base64(value)
+    return _decode_normalized_image(normalize_image_base64(value), decode=decode)
+
+
+def _decode_normalized_image(normalized_value: str, *, decode: bool = True) -> bytes:
     if not normalized_value:
         raise ValueError("没有可用的真实图片数据")
-    estimated_size = len(normalized_value) * 3 // 4
+    estimated_size = _decoded_size(normalized_value)
     if estimated_size > MAX_IMAGE_BYTES:
         raise ValueError(f"source_image_base64 图片大小超过限制：{MAX_IMAGE_BYTES} 字节")
 
@@ -102,8 +139,7 @@ def decode_image_base64(value: Any) -> bytes:
         raise ValueError("source_image_base64 不是有效的图片 Base64") from exc
 
     try:
-        with PILImage.open(BytesIO(image_bytes)) as image:
-            image.verify()
+        validate_image_bytes(image_bytes, decode=decode)
     except Exception as exc:
         raise ValueError("source_image_base64 不是可识别的真实图片") from exc
 
@@ -114,7 +150,7 @@ def validate_image_base64(value: Any) -> str:
     """确认候选 Base64 是真实图片，并返回规范化后的 Base64。"""
 
     normalized_value = normalize_image_base64(value)
-    decode_image_base64(normalized_value)
+    _decode_normalized_image(normalized_value, decode=False)
     return normalized_value
 
 
@@ -159,8 +195,13 @@ def _normalize_http_url(value: Any) -> str:
         return ""
 
     normalized_url = value.strip()
-    parsed_url = urlsplit(normalized_url)
-    if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
+    try:
+        parsed_url = urlsplit(normalized_url)
+        if (parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.hostname
+                or parsed_url.username is not None or "\\" in normalized_url):
+            return ""
+        _ = parsed_url.port
+    except ValueError:
         return ""
     return normalized_url
 
@@ -370,55 +411,109 @@ def _evict_expired_source_image_cache() -> None:
 
 
 def clear_source_image_cache() -> None:
+    """权限变更或卸载前已开始解析的图片，不得再次写入当前缓存。"""
+    global _SOURCE_IMAGE_CACHE_REVISION
+    _SOURCE_IMAGE_CACHE_REVISION += 1
     _SOURCE_IMAGE_CACHE.clear()
     _SOURCE_IMAGE_CACHE_ORDER.clear()
 
 
-def _validate_image_base64_list(image_base64_list: list[str]) -> list[str]:
-    """逐张校验图片 Base64，跳过无法识别的图片。"""
+def _index_message_images(
+    message: Dict[str, Any], available: List[SourceImageInput],
+) -> tuple[Dict[str, Any], Dict[str, List[Dict[str, Any]]], List[SourceImageInput]]:
+    """在工作线程核对图片段，返回规范化消息、待恢复段和已核验的原图。"""
+    hydrated = dict(message)
+    known: Dict[str, SourceImageInput] = {}
+    by_content: Dict[str, str] = {}
+    pending: Dict[str, List[Dict[str, Any]]] = {}
+    groups: List[List[Dict[str, Any]]] = []
+    hashes: List[List[str]] = []
 
-    normalized_list: list[str] = []
-    for image_base64 in image_base64_list[:_MAX_SOURCE_IMAGES_PER_MESSAGE]:
-        try:
-            normalized_list.append(validate_image_base64(image_base64))
-        except ValueError:
+    def index(source: SourceImageInput) -> str:
+        digest = by_content.get(source.base64_data)
+        if digest is None:
+            data = normalize_image_base64(source.base64_data)
+            digest = sha256(decode_image_base64(data, decode=False)).hexdigest()
+            by_content[source.base64_data] = digest
+        else:
+            data = known[digest].base64_data
+        if digest not in known or not known[digest].url:
+            known[digest] = SourceImageInput(data, source.url)
+        return digest
+
+    for key in ("message_segments", "raw_message"):
+        if not isinstance(message.get(key), list):
             continue
-    return normalized_list
-
-
-def _validate_source_image_inputs(
-    source_images: list[SourceImageInput],
-) -> list[SourceImageInput]:
-    """逐张校验图片数据，并保留与数据对应的原始 URL。"""
-
-    normalized_images: list[SourceImageInput] = []
-    for source_image in source_images[:_MAX_SOURCE_IMAGES_PER_MESSAGE]:
-        try:
-            normalized_base64 = validate_image_base64(source_image.base64_data)
-        except ValueError:
+        # 两种表示可能共享对象，不能原地修改宿主消息或用另一个段覆盖其 URL。
+        group: List[Dict[str, Any]] = []
+        hydrated[key] = []
+        for segment in message[key]:
+            if isinstance(segment, dict) and str(segment.get("type") or "").strip() == "image":
+                segment = {**segment, "type": "image"}
+                group.append(segment)
+            hydrated[key].append(segment)
+        if not group:
             continue
-        normalized_images.append(
-            SourceImageInput(
-                base64_data=normalized_base64,
-                url=source_image.url,
-            )
-        )
-    return normalized_images
+        groups.append(group)
+        ids: List[str] = []
+        for segment in group:
+            source = _extract_source_image_from_segment(segment)
+            digest = str(segment.get("hash") or "").lower()
+            if source is not None:
+                actual = index(source)
+                if re.fullmatch(r"[a-f0-9]{64}", digest) and digest != actual:
+                    raise ValueError("本条消息的原图与图片记录不一致，请重新附图")
+                digest = actual
+                if sum(_decoded_size(image.base64_data) for image in known.values()) > MAX_SOURCE_BYTES:
+                    raise ValueError("合并后的源图总大小不能超过 40 MiB")
+            if digest and digest not in pending:
+                if len(pending) >= _MAX_SOURCE_IMAGES_PER_MESSAGE:
+                    raise ValueError("一条消息最多使用 8 张图片")
+                pending[digest] = []
+            ids.append(digest)
+        hashes.append(ids)
+
+    cached_ids = [index(source) for source in available] if groups else []
+    for group, ids in zip(groups, hashes):
+        if "" in ids:
+            # 无哈希的旧消息只能按整组顺序对应到同一条消息的完整图片列表。
+            for other in [*hashes, cached_ids]:
+                if len(other) == len(ids) and all(b and (not a or a == b) for a, b in zip(ids, other)):
+                    ids = other
+                    break
+        for segment, digest in zip(group, ids):
+            if source := known.get(digest):
+                segment["binary_data_base64"] = source.base64_data
+                if source.url and not _extract_image_url_from_segment(segment):
+                    segment["url"] = source.url
+            else:
+                pending.setdefault(digest, []).append(segment)
+    ready = extract_source_images_from_message(hydrated)
+    remaining = {key: items for key, items in pending.items() if items}
+    if len(ready) + len(remaining) > _MAX_SOURCE_IMAGES_PER_MESSAGE:
+        raise ValueError("一条消息最多使用 8 张图片")
+    total = sum(_decoded_size(image.base64_data) for image in ready)
+    if total > MAX_SOURCE_BYTES:
+        raise ValueError("合并后的源图总大小不能超过 40 MiB")
+    return hydrated, remaining, ready
 
 
-def cache_source_image_from_message(stream_id: str, message: dict[str, Any]) -> tuple[str, int] | None:
+async def cache_source_image_from_message(stream_id: str, message: dict[str, Any]) -> tuple[str, int] | None:
     """从入站消息中缓存真实图片，返回消息 ID 与缓存到的图片数量。"""
 
     message_id = str(message.get("message_id") or "").strip()
     if not message_id:
         return None
 
-    source_images = extract_source_images_from_message(message)
-    if not source_images:
+    if not any(segment.get("type") == "image" for segment in _extract_segments_from_message(message)):
         return None
 
-    normalized_images = _validate_source_image_inputs(source_images)
-    if not normalized_images:
+    if message.get("session_id") and message["session_id"] != stream_id.strip():
+        raise ValueError("引用图片与当前会话不一致")
+    revision = _SOURCE_IMAGE_CACHE_REVISION
+    _, missing, normalized_images = await asyncio.to_thread(_index_message_images, message, [])
+    # 没有原文的图片不能被同条消息中另一张可用图片掩盖。
+    if missing or not normalized_images or revision != _SOURCE_IMAGE_CACHE_REVISION:
         return None
 
     _remember_source_image(stream_id.strip(), message_id, normalized_images)
@@ -466,10 +561,72 @@ def find_all_cached_source_image_inputs(
     return None
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class DecodedMessageImage:
+    """原图、校验结果和消息描述，供引用和接续改图复用。"""
+
+    source: SourceImageInput
+    raw: bytes
+    digest: bytes
+    description: str
+
+
+def _image_description(value: Any) -> str:
+    # 地址、编码数据和识别占位词不是画面描述，不随核对请求交给模型。
+    if not isinstance(value, str) or not 0 < len(value) <= 2000:
+        return ""
+    if re.search(
+        r"识别中|(?:https?|file)://|data:image/|[A-Za-z0-9+/=_-]{80,}|"
+        r"\b(?:bearer|basic)\s+|\b(?:authorization|api[_-]?key|token|password)\s*[:=]|\bsk-[\w-]{12,}",
+        value, re.I,
+    ):
+        return ""
+    return value.strip()
+
+
+def _decode_message_image(
+    segment: Dict[str, Any], source: SourceImageInput, stored_description: str,
+) -> DecodedMessageImage:
+    encoded = normalize_image_base64(source.base64_data)
+    raw = _decode_normalized_image(encoded)
+    digest = sha256(raw).digest()
+    claimed = segment.get("hash")
+    if isinstance(claimed, str) and len(claimed) == 64 and digest.hex() != claimed.lower():
+        raise ValueError("宿主返回的原图与消息记录不一致")
+    description = _image_description(segment.get("data")) or _image_description(stored_description)
+    return DecodedMessageImage(SourceImageInput(encoded, source.url), raw, digest, description)
+
+
+async def resolve_stored_image(ctx: Any, segment: Dict[str, Any]) -> DecodedMessageImage | None:
+    """仅接收宿主在指定会话中返回的图片段，缺少二进制内容时按该段的哈希读取。"""
+    if segment.get("type") != "image":
+        return None
+    source = _extract_source_image_from_segment(segment)
+    description = ""
+    if source is None:
+        digest = segment.get("hash")
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+            return None
+        result = await ctx.call_capability("image.get_by_hash", hash=digest.lower())
+        if not isinstance(result, dict) or result.get("success") is not True or "image" not in result:
+            raise ValueError("宿主读取图片失败")
+        image = result["image"]
+        if image is None:
+            return None
+        if (not isinstance(image, dict) or image.get("hash") != digest.lower()
+                or not isinstance(image.get("base64"), str) or not image["base64"]):
+            raise ValueError("宿主返回的原图信息无效")
+        source = SourceImageInput(image["base64"], _extract_image_url_from_segment(segment))
+        description = image.get("description", "")
+    return await asyncio.to_thread(_decode_message_image, segment, source, description)
+
+
 async def get_message_by_id_for_image_lookup(
     ctx: Any,
     stream_id: str | list[str],
     message_id: str,
+    *,
+    available: List[SourceImageInput] | None = None,
 ) -> dict[str, Any] | None:
     """通过运行时能力在候选聊天流内读取消息。"""
 
@@ -482,11 +639,30 @@ async def get_message_by_id_for_image_lookup(
             "message.get_by_id",
             message_id=normalized_message_id,
             chat_id=chat_id,
-            include_binary_data=True,
+            include_binary_data=False,
         )
         message = _unwrap_message_result(result)
-        if isinstance(message, dict):
-            return message
+        if not isinstance(message, dict):
+            continue
+        if (message.get("session_id") and message["session_id"] != chat_id
+                or message.get("message_id") and str(message["message_id"]) != normalized_message_id):
+            continue
+        # 只从上述会话查询结果恢复图片，不接受绘图工具指定任意媒体哈希。
+        hydrated, missing, ready = await asyncio.to_thread(_index_message_images, message, available or [])
+        total = sum(_decoded_size(image.base64_data) for image in ready)
+        if any(not re.fullmatch(r"[0-9a-f]{64}", digest) for digest in missing):
+            raise ValueError(_MISSING_ATTACHMENT)
+        for segments in missing.values():
+            resolved = await resolve_stored_image(ctx, segments[0])
+            if resolved is None:
+                raise ValueError(_MISSING_ATTACHMENT)
+            data = resolved.source.base64_data
+            total += len(resolved.raw)
+            if total > MAX_SOURCE_BYTES:
+                raise ValueError("合并后的源图总大小不能超过 40 MiB")
+            for segment in segments:
+                segment["binary_data_base64"] = data
+        return hydrated
     return None
 
 
@@ -496,37 +672,12 @@ async def find_image_from_message_by_id(
     message_id: str,
     visited_message_ids: set[str] | None = None,
 ) -> tuple[str, str] | None:
-    """按消息 ID 查找真实图片。"""
-
-    normalized_message_id = message_id.strip()
-    if not normalized_message_id:
+    """按消息 ID 查找并缓存完整源图，单图查找只返回第一张。"""
+    found = await find_all_image_inputs_from_message_by_id(ctx, stream_id, message_id, visited_message_ids)
+    if found is None:
         return None
-    visited_message_ids = visited_message_ids or set()
-    if normalized_message_id in visited_message_ids:
-        return None
-    visited_message_ids.add(normalized_message_id)
-
-    cached_image = find_cached_source_image(stream_id, normalized_message_id)
-    if cached_image is not None:
-        return cached_image
-
-    message = await get_message_by_id_for_image_lookup(ctx, stream_id, normalized_message_id)
-    if not isinstance(message, dict):
-        return None
-
-    # 一条消息可能有多张图片，全部缓存以便后续命令复用，但单图查找只返回第一张。
-    image_base64_list = _validate_image_base64_list(extract_all_image_base64_from_message(message))
-    if image_base64_list:
-        matched_message_id = str(message.get("message_id") or normalized_message_id).strip()
-        _remember_source_image(stream_id, matched_message_id, image_base64_list)
-        return image_base64_list[0], matched_message_id
-
-    for target_message_id in extract_reply_target_message_ids(message):
-        found = await find_image_from_message_by_id(ctx, stream_id, target_message_id, visited_message_ids)
-        if found is not None:
-            return found
-
-    return None
+    sources, matched_message_id = found
+    return sources[0].base64_data, matched_message_id
 
 
 async def find_all_images_from_message_by_id(
@@ -555,50 +706,43 @@ async def find_all_image_inputs_from_message_by_id(
     message_id: str,
     visited_message_ids: set[str] | None = None,
 ) -> tuple[list[SourceImageInput], str] | None:
-    """按消息 ID 查找结构化源图，并递归查找其引用消息。"""
+    """按消息 ID 查找结构化源图，只有纯文本消息才继续追溯其引用。"""
 
     normalized_message_id = message_id.strip()
     if not normalized_message_id:
         return None
-    visited_message_ids = visited_message_ids or set()
+    if visited_message_ids is None:
+        visited_message_ids = set()
     if normalized_message_id in visited_message_ids:
         return None
+    if len(visited_message_ids) >= _MAX_REPLY_MESSAGES:
+        raise ValueError(f"一次最多查找 {_MAX_REPLY_MESSAGES} 条消息，请直接回复目标图片或重新附图")
     visited_message_ids.add(normalized_message_id)
 
     collected: list[SourceImageInput] = []
     source_image_indexes: dict[str, int] = {}
     matched_message_id = ""
 
-    def _add(source_images: list[SourceImageInput]) -> None:
-        for source_image in source_images:
-            existing_index = source_image_indexes.get(source_image.base64_data)
-            if existing_index is None:
-                source_image_indexes[source_image.base64_data] = len(collected)
-                collected.append(source_image)
-                continue
-            existing_image = collected[existing_index]
-            if not existing_image.url and source_image.url:
-                collected[existing_index] = source_image
+    def _add(source_images: List[SourceImageInput]) -> None:
+        _merge_source_images(collected, source_image_indexes, source_images)
 
-    cached_images = find_all_cached_source_image_inputs(stream_id, normalized_message_id)
-    if cached_images is not None:
-        cached_source_images, cached_message_id = cached_images
-        _add(cached_source_images)
-        matched_message_id = cached_message_id
-
-    message = await get_message_by_id_for_image_lookup(ctx, stream_id, normalized_message_id)
-    if not isinstance(message, dict):
-        if collected:
-            return collected, matched_message_id or normalized_message_id
-        return None
-
-    source_images = _validate_source_image_inputs(extract_source_images_from_message(message))
+    revision = _SOURCE_IMAGE_CACHE_REVISION
+    cached = find_all_cached_source_image_inputs(stream_id, normalized_message_id)
+    message = await get_message_by_id_for_image_lookup(
+        ctx, stream_id, normalized_message_id, available=cached[0] if cached else [],
+    )
+    if revision != _SOURCE_IMAGE_CACHE_REVISION:
+        raise ValueError("绘图访问权限已变更，请重新发起请求")
+    source_images = extract_source_images_from_message(message) if message else []
     if source_images:
-        direct_message_id = str(message.get("message_id") or normalized_message_id).strip()
-        _remember_source_image(stream_id, direct_message_id, source_images)
         _add(source_images)
-        if not matched_message_id:
-            matched_message_id = direct_message_id
+        _remember_source_image(stream_id, normalized_message_id, collected)
+        return collected, normalized_message_id
+    if cached:
+        _add(cached[0])
+        return collected, normalized_message_id
+    if not message:
+        return None
 
     for target_message_id in extract_reply_target_message_ids(message):
         found = await find_all_image_inputs_from_message_by_id(
@@ -644,6 +788,8 @@ def _unwrap_message_result(result: Any) -> dict[str, Any] | None:
     if not isinstance(result, dict):
         return None
 
+    if result.get("success", True) is not True:
+        return None
     if _is_message_dict(result):
         return result
 
@@ -652,7 +798,7 @@ def _unwrap_message_result(result: Any) -> dict[str, Any] | None:
         return direct_message
 
     nested_result = result.get("result")
-    if isinstance(nested_result, dict):
+    if isinstance(nested_result, dict) and nested_result.get("success", True) is True:
         nested_message = nested_result.get("message")
         if isinstance(nested_message, dict):
             return nested_message
@@ -708,26 +854,24 @@ async def find_source_image_inputs(
 
     normalized_image_base64 = source_image_base64.strip()
     if normalized_image_base64:
-        return [SourceImageInput(base64_data=validate_image_base64(normalized_image_base64))], source_message_id.strip()
+        validated = await asyncio.to_thread(validate_image_base64, normalized_image_base64)
+        return [SourceImageInput(base64_data=validated)], source_message_id.strip()
+
+    normalized_message_id = source_message_id.strip()
+    # 明确指定的消息不可被本条消息中不相关的附图替代。
+    current_id = str(current_message.get("message_id") or "").strip() if isinstance(current_message, dict) else ""
+    if normalized_message_id and normalized_message_id != current_id:
+        found = await find_all_image_inputs_from_message_by_id(ctx, stream_id, normalized_message_id)
+        if found is not None:
+            return found
+        raise ValueError("指定消息中没有可用的参考图片，请核对消息或重新附图")
 
     if isinstance(current_message, dict):
         current_images = await collect_command_source_image_inputs(
-            ctx,
-            stream_id,
-            current_message,
+            ctx, stream_id, current_message, explicit_message=bool(normalized_message_id),
         )
         if current_images:
-            return current_images, str(current_message.get("message_id") or "").strip()
-
-    normalized_message_id = source_message_id.strip()
-    if normalized_message_id:
-        found = await find_all_image_inputs_from_message_by_id(
-            ctx,
-            stream_id,
-            normalized_message_id,
-        )
-        if found is not None:
-            return found
+            return current_images, current_id
 
     raise ValueError("没有找到本条消息或明确引用的图片，请补图或开启聊天取材以继续前图")
 
@@ -779,6 +923,8 @@ async def collect_command_source_image_inputs(
     ctx: Any,
     stream_id: str | list[str],
     message: dict[str, Any],
+    *,
+    explicit_message: bool = False,
 ) -> list[SourceImageInput]:
     """收集 `/绘图 图生图` 命令携带的全部结构化源图。
 
@@ -789,40 +935,41 @@ async def collect_command_source_image_inputs(
     collected: list[SourceImageInput] = []
     source_image_indexes: dict[str, int] = {}
 
-    def _add(source_images: list[SourceImageInput]) -> None:
-        for source_image in source_images:
-            existing_index = source_image_indexes.get(source_image.base64_data)
-            if existing_index is None:
-                source_image_indexes[source_image.base64_data] = len(collected)
-                collected.append(source_image)
-                continue
-            existing_image = collected[existing_index]
-            if not existing_image.url and source_image.url:
-                collected[existing_index] = source_image
+    def _add(source_images: List[SourceImageInput]) -> None:
+        _merge_source_images(collected, source_image_indexes, source_images)
 
-    # 1) 本条命令消息直接附带的图片（非引用）
-    _add(_validate_source_image_inputs(extract_source_images_from_message(message)))
-
+    # 1) 本条命令消息直接附带的图片（非引用）。即使已有一张原图，也要核对其余图片。
+    if message.get("session_id") and message["session_id"] not in _normalize_stream_ids(stream_id):
+        raise ValueError("引用图片与当前会话不一致")
     message_id = str(message.get("message_id") or "").strip()
-    if message_id:
-        cached = find_all_cached_source_image_inputs(stream_id, message_id)
-        if cached is not None:
-            _add(cached[0])
-        else:
-            found = await find_all_image_inputs_from_message_by_id(
-                ctx,
-                stream_id,
-                message_id,
-            )
-            if found is not None:
-                _add(found[0])
+    cached = find_all_cached_source_image_inputs(stream_id, message_id)
+    hydrated, missing, direct = await asyncio.to_thread(_index_message_images, message, cached[0] if cached else [])
+    targets = extract_reply_target_message_ids(message)
+    if missing or (message_id and not direct and not cached):
+        # 只凭当轮载荷中的哈希不能读取媒体，先核对会话及消息归属。
+        stored = await get_message_by_id_for_image_lookup(ctx, stream_id, message_id, available=direct)
+        restored = extract_source_images_from_message(stored) if stored else []
+        if missing:
+            _, missing, direct = await asyncio.to_thread(_index_message_images, hydrated, restored)
+            if missing:
+                raise ValueError(_MISSING_ATTACHMENT)
+        _add(direct)
+        _add(restored)
+        if stored and not targets:
+            targets = extract_reply_target_message_ids(stored)
+    else:
+        _add(direct or (cached[0] if cached else []))
+    if explicit_message and collected:
+        return collected
 
-    # 2) 引用/回复消息中的图片
-    for target_message_id in extract_reply_target_message_ids(message):
+    # 2) 本轮直接回复的图片排在附件之后，不能把这组图片缓存成当前消息的附件。
+    visited = {message_id} if message_id else set()
+    for target_message_id in targets:
         found = await find_all_image_inputs_from_message_by_id(
             ctx,
             stream_id,
             target_message_id,
+            visited,
         )
         if found is not None:
             _add(found[0])

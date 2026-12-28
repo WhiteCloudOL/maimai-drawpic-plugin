@@ -26,9 +26,9 @@ storage = importlib.import_module(f"{_PACKAGE}.src.maimai_drawpic.infrastructure
 DrawpicConfig = storage.DrawpicConfig
 
 
-def image_bytes() -> bytes:
+def image_bytes(color: str = "#c8788c") -> bytes:
     result = BytesIO()
-    Image.new("RGB", (640, 400), "#c8788c").save(result, "PNG")
+    Image.new("RGB", (640, 400), color).save(result, "PNG")
     return result.getvalue()
 
 

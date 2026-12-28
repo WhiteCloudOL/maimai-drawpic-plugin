@@ -16,12 +16,17 @@ class ProviderRequestError(ProviderError):
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(message)
         self.status, self.code = status, code
-        normalized = code.casefold().replace("-", "_")
+        self.request_id = ""
+        self.remote_task_id = ""
+        # 同一类审核码可能采用 ContentFilter、content_filter 或 content-filter。
+        normalized = "".join(ch for ch in code.casefold() if ch.isalnum())
         self.rejected = any(
             marker in normalized
             for marker in (
-                "content_policy",
-                "content_filter",
+                "contentpolicy",
+                "contentfilter",
+                "contentblocked",
+                "contentmoderation",
                 "safety",
                 "moderation",
                 "sensitive",
@@ -33,16 +38,10 @@ class ProviderRequestError(ProviderError):
             )
         )
         quota = any(marker in normalized for marker in ("quota", "balance", "billing", "credit"))
-        self.retryable = (
-            not self.rejected
-            and not quota
-            and (
-                status == 429
-                or normalized in {"server_busy", "service_unavailable", "model_overloaded", "rate_limit_exceeded"}
-            )
-        )
-        self.allow_fallback = not self.rejected and (400 <= status < 500 or self.retryable)
-        self.outcome_unknown = not self.rejected and status >= 500 and not self.retryable
+        # 超时、重复请求冲突和网关故障都无法说明原任务是否已经执行。
+        self.outcome_unknown = not self.rejected and (status in {202, 408, 409, 425} or status >= 500)
+        self.retryable = not self.rejected and not quota and status == 429
+        self.allow_fallback = not self.rejected and not self.outcome_unknown and 400 <= status < 500
 
 
 class ProviderResultError(ProviderError):

@@ -1,8 +1,10 @@
 """Small synthetic results test resource gates without network or large rasters."""
 from io import BytesIO
+from pathlib import Path
 from types import SimpleNamespace
 import asyncio
 import base64
+import os
 import struct
 import zipfile
 import zlib
@@ -98,7 +100,7 @@ def test_zip_prechecks_before_extra_inflate(monkeypatch):
 def test_sdk_collection_is_bounded(monkeypatch):
     monkeypatch.setattr(collection, 'MAX_RESULT_IMAGES', 2)
     part = SimpleNamespace(thought=False, inline_data=SimpleNamespace(data=image_bytes(), mime_type='image/png'))
-    response = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(parts=[part] * 3))])
+    response = SimpleNamespace(candidates=[SimpleNamespace(content=SimpleNamespace(role='model', parts=[part] * 3))])
     with pytest.raises(errors.ProviderResultError):
         module('infrastructure.providers.gemini').GoogleImage._extract_images_from_generate_content_response(response)
 
@@ -146,8 +148,8 @@ def test_remaining_budget_reaches_download_reader(monkeypatch):
     calls = []
     async def fake_download(*args, **kwargs):
         calls.append(collection.current_budget().available())
-        return raw
-    monkeypatch.setattr(downloads, '_download_image', fake_download)
+        return args[0], raw
+    monkeypatch.setattr(downloads, 'fetch_media', fake_download)
     @collection.bounded_results
     async def collect():
         for _ in range(3):
@@ -165,12 +167,12 @@ def test_url_only_collectors_stop_downloads(monkeypatch, tmp_path, kind):
     calls = []
     async def download(*args, **kwargs):
         calls.append(1)
-        return image_bytes()
-    monkeypatch.setattr(downloads, '_download_image', download)
+        return args[0], image_bytes()
+    monkeypatch.setattr(downloads, 'fetch_media', download)
     if kind == 'aliyun':
         provider = module('infrastructure.providers.aliyun').AliyunImage('fake')
         operation = provider._extract_images({'output': {'choices': [{'message': {'content': [
-            {'image': 'https://example.invalid/image'}] * 3}}]}})
+            {'image': f'https://example.invalid/image-{index}'} for index in range(3)]}}]}})
     else:
         provider = comfy_provider(tmp_path)
         async def queue(*args): return 'remote-id'
@@ -198,3 +200,174 @@ def test_budget_error_never_switches_generation_endpoint(monkeypatch):
     with pytest.raises(errors.ProviderResultError):
         asyncio.run(provider.generate_images('test', 'model'))
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize("value", ["", "\r\n", "Z!ml4dHVyZQ==", "图像", "Zg", b"AA===", b"YWJj#$"])
+def test_corrupt_result_base64_is_a_result_error(value):
+    with pytest.raises(errors.ProviderResultError, match="Base64"):
+        collection.decode_result_base64(value)
+
+
+def test_only_compatible_decoders_accept_line_wrapping():
+    raw = image_bytes()
+    wrapped = base64.encodebytes(raw).decode("ascii")
+    assert collection.decode_result_base64(wrapped) == raw
+    with pytest.raises(errors.ProviderResultError):
+        collection.decode_result_base64(wrapped, validate=True)
+
+
+@pytest.mark.parametrize("kind", ["BMP", "TIFF", "GIF"])
+def test_no_mismatched_content_type(kind):
+    target = BytesIO()
+    media.PILImage.new("RGB", (9, 9)).save(target, kind)
+    raw = target.getvalue()
+    assert media.detect_image_format(raw) == kind.lower()
+    assert media.detect_mime_type(raw) == f"image/{kind.lower()}"
+    assert media.validate_image_bytes(raw, decode=True) == raw
+    with pytest.raises(errors.ProviderResultError, match="PNG、JPEG 或 WebP"):
+        collection.validate_result_images([raw])
+
+
+@pytest.mark.parametrize("kind", ["PNG", "WEBP"])
+def test_generated_results_do_not_deliver_unreviewed_animation_frames(tmp_path, kind):
+    first, second = (media.PILImage.new("RGB", (64, 64), color) for color in ("white", "red"))
+    output = BytesIO()
+    first.save(output, kind, save_all=True, append_images=[second], duration=150)
+    raw = output.getvalue()
+    assert media.validate_image_bytes(raw) == raw
+    with pytest.raises(errors.ProviderResultError, match="静态"):
+        collection.validate_result_images([raw])
+    results = module("infrastructure.storage.results").ImageResultStore(tmp_path)
+    with pytest.raises(ValueError, match="静态"):
+        results.save("a" * 12, [raw])
+    assert not results.images("a" * 12)
+    candidate = module("infrastructure.references.materials")._decode_candidate(raw)
+    assert candidate != raw and collection.validate_result_images([candidate]) == [candidate]
+
+
+def test_unrecognized_encoding_is_never_marked_png():
+    target = BytesIO()
+    media.PILImage.new("RGB", (7, 7)).save(target, "PCX")
+    for function in (media.validate_image_bytes, media.detect_image_format, media.detect_mime_type):
+        with pytest.raises(ValueError, match="编码"):
+            function(target.getvalue())
+
+
+def test_truncated_jpeg_does_not_cross_material_or_generation_boundary():
+    target = BytesIO()
+    media.PILImage.new("RGB", (100, 100)).save(target, "JPEG")
+    truncated = target.getvalue()[:-10]
+    with pytest.raises(ValueError):
+        module("interfaces.chat.message_images").decode_image_base64(base64.b64encode(truncated).decode())
+    with pytest.raises(errors.ProviderResultError):
+        collection.validate_result_images([truncated])
+
+
+def test_result_transaction_never_exposes_or_evicts_for_failed_write(tmp_path, monkeypatch):
+    storage = module("infrastructure.storage.results")
+    results = storage.ImageResultStore(tmp_path)
+    results.retention.RESULT_MAX_TASKS = 1
+    old, new = "a" * 12, "b" * 12
+    results.save(old, [image_bytes()])
+    with monkeypatch.context() as patch:
+        def full(*args):
+            raise OSError("disk full")
+        patch.setattr(storage, "write_json_atomically", full)
+        with pytest.raises(OSError, match="disk full"):
+            results.save(new, [image_bytes("blue")])
+        assert results.images(old) and not results.images(new)
+        assert {item.name for item in results.root.iterdir()} == {old}
+    with pytest.raises(FileExistsError):
+        results.save(old, [image_bytes("red")])
+    assert results.save(new, [image_bytes("blue")]) == 1
+    assert not results.images(old) and results.original_chunk(new, 0, 0)["done"]
+
+
+def test_palette_transparency_and_exif_orientation_in_preview(tmp_path):
+    results = module("infrastructure.storage.results").ImageResultStore(tmp_path)
+    palette = BytesIO()
+    image = media.PILImage.new("P", (48, 48))
+    image.putpalette([255, 0, 0, 0, 255, 0])
+    image.putpixel((10, 10), 1)
+    image.save(palette, "PNG", transparency=0)
+    exif = media.PILImage.Exif()
+    exif[274] = 6
+    rotated = BytesIO()
+    media.PILImage.new("RGB", (80, 32)).save(rotated, "JPEG", exif=exif)
+    task = "a" * 12
+    results.save(task, [palette.getvalue(), rotated.getvalue()])
+    with media.PILImage.open(results.root / task / "0.thumb.webp") as preview:
+        assert preview.getpixel((0, 0))[-1] == 0
+        assert preview.getpixel((10, 10))[-1] == 255
+    with media.PILImage.open(results.root / task / "1.preview.webp") as preview:
+        assert preview.size == (32, 80)
+    info = results.preview(task, 1)
+    assert info["mime"] == "image/webp" and (info["width"], info["height"]) == (32, 80)
+    assert info["size"] == len(base64.b64decode(info["data_url"].split(",", 1)[1]))
+    assert info["original"]["mime"] == "image/jpeg" and info["original"]["size"] == len(rotated.getvalue())
+    assert (info["original"]["width"], info["original"]["height"]) == (80, 32)
+    assert base64.b64decode(results.original_chunk(task, 1, 0)["data"]) == rotated.getvalue()
+    (results.root / task / "1.preview.webp").write_bytes(rotated.getvalue())
+    with pytest.raises(module("domain.task_errors").TaskRequestError, match="预览"):
+        results.preview(task, 1)
+
+
+def test_result_publish_error_keeps_previous_picture(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = module("infrastructure.storage.results").ImageResultStore(tmp_path)
+    store.retention.RESULT_MAX_TASKS = 1
+    previous, current = "a" * 12, "b" * 12
+    store.save(previous, [image_bytes()])
+    rename = Path.rename
+
+    def fail_publish(path: Path, target: Path) -> Path:
+        if path.name.startswith(".saving-") and target == store.root / current:
+            raise PermissionError("cannot publish result")
+        return rename(path, target)
+
+    monkeypatch.setattr(Path, "rename", fail_publish)
+    with pytest.raises(PermissionError, match="cannot publish"):
+        store.save(current, [image_bytes("blue")])
+    assert {item.name for item in store.root.iterdir()} == {previous}
+    assert store.original_chunk(previous, 0, 0)["done"]
+
+
+def test_active_results_cannot_force_unnecessary_eviction(tmp_path: Path) -> None:
+    retention = module("infrastructure.storage.retention")
+    protected, old, current = "a" * 12, "b" * 12, "c" * 12
+    store = module("infrastructure.storage.results").ImageResultStore(
+        tmp_path / "data", protected_tasks=lambda: {protected}, runtime_dir=tmp_path / "run",
+    )
+    store.save(protected, [image_bytes()])
+    store.save(old, [image_bytes("red")])
+    # 即便清掉全部未保护结果也容不下本次图片，保留已保存的作品。
+    store.retention.RESULT_MAX_BYTES = store.cleanup(set())["bytes"]
+    with pytest.raises(retention.CacheCapacityError):
+        store.save(current, [image_bytes("blue"), image_bytes("green")])
+    assert {item.name for item in store.root.iterdir()} == {old, protected}
+    assert store.original_chunk(old, 0, 0)["done"]
+    assert store.original_chunk(protected, 0, 0)["done"]
+
+
+def test_result_scan_counts_nested_files_and_ignores_links(tmp_path: Path) -> None:
+    retention = module("infrastructure.storage.retention").ArtifactRetention(tmp_path)
+    task = tmp_path / "results" / ("a" * 12)
+    nested = task / "legacy"
+    nested.mkdir(parents=True)
+    (task / "manifest.json").write_bytes(b"{}")
+    (nested / "original.png").write_bytes(b"image")
+    outside = tmp_path / "references"
+    outside.mkdir()
+    (outside / "keep.png").write_bytes(b"do not touch")
+    assert retention.prune_results(set()) == {"removed": 0, "bytes": 7}
+    try:
+        (task / "link").symlink_to(outside, target_is_directory=True)
+        (task / "copy").symlink_to(outside / "keep.png")
+        (task.parent / ("c" * 12)).symlink_to(outside, target_is_directory=True)
+    except OSError as exc:
+        # Windows 可能没有创建符号链接的权限，普通嵌套目录仍纳入容量统计。
+        if os.name != "nt" or exc.winerror != 1314:
+            raise
+    assert retention.prune_results(set()) == {"removed": 0, "bytes": 7}
+    retention.RESULT_MAX_BYTES = 6
+    assert retention.prune_results(set()) == {"removed": 1, "bytes": 0}
+    assert (outside / "keep.png").read_bytes() == b"do not touch"

@@ -1,8 +1,9 @@
 """逐跳检查结果地址；直连固定 IP，代理保留域名并交由代理解析。"""
 
-from ipaddress import ip_address
 from aiohttp.helpers import get_env_proxy_for_url
-from typing import List
+from ipaddress import ip_address
+from typing import List, Optional, Tuple
+from urllib.parse import quote, urljoin, urlsplit
 from yarl import URL
 import aiohttp
 import asyncio
@@ -31,15 +32,41 @@ def _public_address(value: str) -> bool:
     )
 
 
+def public_host_literal(host: str) -> bool:
+    """只判断本机名称和字面地址。域名由实际出站连接解析并校验。"""
+    host = host.rstrip(".").casefold()
+    if not host or "%" in host or host == "localhost" or host.endswith(".localhost"):
+        return False
+    try:
+        return _public_address(host)
+    except ValueError:
+        try:
+            # inet_aton 只解析字面量，识别十六进制、整数等旧式 IPv4 写法。
+            return _public_address(str(ip_address(socket.inet_aton(host))))
+        except (OSError, UnicodeError):
+            return True
+
+
 def _url(value: str) -> URL:
     try:
+        if not isinstance(value, str) or "\\" in value or any(ord(c) < 32 or ord(c) == 127 for c in value):
+            raise ValueError
         url = URL(value)
         if url.scheme not in {"http", "https"} or not url.raw_host or url.user is not None or url.password is not None:
             raise ValueError
         if "%" in url.raw_host:
             raise ValueError
         _ = url.port  # 校验端口，拒绝非法 authority。
-        return url.with_fragment(None)
+        if "%" not in value:
+            return url.with_fragment(None)
+        # 签名链接的 path/query 可能逐字节参与鉴权。保留原转义和参数顺序，
+        # 仅对空格、非 ASCII 等未编码字符进行转义，域名与端口仍以已校验值为准。
+        parts = urlsplit(value)
+        safe = "!$&'()*+,-./:;=@_~%"
+        return URL.build(
+            scheme=url.scheme, authority=url.raw_authority,
+            path=quote(parts.path, safe=safe), query_string=quote(parts.query, safe=safe + "?"), encoded=True,
+        )
     except (ValueError, TypeError):
         raise ProviderResultError("图片结果地址必须为不含凭据的 HTTP(S) URL") from None
 
@@ -51,34 +78,26 @@ async def _addresses(host: str, port: int) -> List[str]:
         records = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
         # 优先 IPv4；直连把已验证的 IP 交给连接器，避免第二次 DNS 解析改变目标。
         records.sort(key=lambda record: record[0] != socket.AF_INET)
-        return list(dict.fromkeys(record[4][0] for record in records))
+        return list(dict.fromkeys(str(record[4][0]) for record in records))
 
 
-async def _download_target(current: URL, trusted: URL, *, via_proxy: bool, skip_ip_check: bool) -> URL:
+async def _download_target(current: URL, trusted: Optional[URL], *, via_proxy: bool, skip_ip_check: bool) -> URL:
     """按实际出站方式检查地址，避免把本地 Fake-IP 当作代理的目标 IP。"""
     if skip_ip_check:
         return current
 
-    local_origin = current.origin() == trusted.origin()
+    host, port = current.raw_host, current.port
+    if not host or not port:
+        raise ProviderResultError("图片地址没有有效的主机名或端口")
+    local_origin = trusted is not None and current.origin() == trusted.origin()
     if via_proxy:
         # 代理在远端解析域名；本地 DNS 可能返回 Fake-IP，甚至无法解析。
         # 不把域名替换成 IP，否则代理的 DNS、分流和 HTTPS CONNECT 都会失去原始目标。
-        host = current.raw_host.rstrip(".").casefold()
-        try:
-            address = ip_address(host)
-        except ValueError:
-            try:
-                # inet_aton 只解析字面量，不查询 DNS；同时识别十六进制、整数等旧式 IPv4 写法。
-                address = ip_address(socket.inet_aton(host))
-            except OSError:
-                if not local_origin and (host == "localhost" or host.endswith(".localhost")):
-                    raise ProviderResultError("图片结果地址指向非公网网络，且不属于已配置服务的同源地址")
-                return current
-        if not local_origin and not _public_address(str(address)):
+        if not local_origin and not public_host_literal(host):
             raise ProviderResultError("图片结果地址指向非公网网络，且不属于已配置服务的同源地址")
         return current
 
-    addresses = await _addresses(current.raw_host, current.port)
+    addresses = await _addresses(host, port)
     if not addresses or (not local_origin and not all(_public_address(value) for value in addresses)):
         raise ProviderResultError("图片结果地址指向非公网网络，且不属于已配置服务的同源地址")
     return current.with_host(addresses[0])
@@ -100,7 +119,7 @@ async def download_image(
         async with asyncio.timeout(timeout_seconds):
             for attempt in range(3):
                 try:
-                    raw = await _download_image(
+                    _, raw = await fetch_media(
                         url,
                         base_url=base_url,
                         proxy_settings=proxy_settings,
@@ -118,7 +137,7 @@ async def download_image(
     raise AssertionError("unreachable download retry state")
 
 
-async def _download_image(
+async def fetch_media(
     url: str,
     *,
     base_url: str,
@@ -127,9 +146,10 @@ async def _download_image(
     skip_ip_check: bool,
     image_content: bool = True,
     page_origin: str = "",
-) -> bytes:
-    """逐跳选择实际代理；直连默认只访问公网或管理员配置的同源服务。"""
-    current, trusted = _url(url), _url(base_url)
+) -> Tuple[str, bytes]:
+    """逐跳校验，返回最终地址和内容。仅平台结果允许信任配置的同源地址。"""
+    current = _url(url)
+    trusted = _url(base_url) if image_content and not page_origin else None
     timeout = aiohttp.ClientTimeout(total=timeout_seconds)
     try:
         async with asyncio.timeout(timeout_seconds):
@@ -139,11 +159,13 @@ async def _download_image(
                     kwargs = proxy_settings.aiohttp_request_kwargs()
                     if proxy_settings.enabled and proxy_settings.use_system_proxy:
                         try:
-                            proxy, proxy_auth = get_env_proxy_for_url(current)
+                            proxy, proxy_auth = await asyncio.to_thread(get_env_proxy_for_url, current)
                         except LookupError:
                             pass  # NO_PROXY 命中或未配置代理时直连。
                         else:
-                            kwargs.update(proxy=proxy, proxy_auth=proxy_auth)
+                            kwargs["proxy"] = proxy
+                            if proxy_auth is not None:
+                                kwargs["proxy_headers"] = {"Authorization": proxy_auth.encode()}
                     # NO_PROXY 或平台绕过代理时仍走直连校验，不能仅按 enabled 跳过 DNS。
                     target = await _download_target(
                         current, trusted, via_proxy=bool(kwargs.get("proxy")), skip_ip_check=skip_ip_check
@@ -164,11 +186,15 @@ async def _download_image(
                             location = response.headers.get("Location")
                             if not location or hop == 5:
                                 raise ProviderResultError("图片下载重定向无效或超过 5 次")
-                            current = _url(str(current.join(URL(location))))
+                            current = _url(urljoin(str(current), location))
                             continue
                         if response.status != 200:
-                            if page_origin and response.status in {408, 502, 503, 504}:
-                                raise ProviderDownloadError(f"候选图片下载失败: HTTP {response.status}")
+                            if image_content and response.status in {408, 502, 503, 504} and not response.headers.get("Retry-After"):
+                                kind = "候选图片" if page_origin else "图片结果"
+                                raise ProviderDownloadError(f"{kind}下载失败: HTTP {response.status}")
+                            if page_origin or not image_content:
+                                # 搜索服务可能把临时凭证编码在路径里。
+                                raise ProviderResultError(f"网络素材下载失败: HTTP {response.status} host={current.raw_host}")
                             raise ProviderResultError(
                                 f"图片结果下载失败: HTTP {response.status} url={sanitize_provider_url(str(current))}"
                             )
@@ -179,10 +205,10 @@ async def _download_image(
                                 prefix.extend(chunk)
                                 if len(prefix) >= 512 * 1024:
                                     break
-                            return bytes(prefix[:512 * 1024])
+                            return str(current), bytes(prefix[:512 * 1024])
                         raw = await read_response_bytes(response, max_bytes=current_budget().available())
                         await asyncio.to_thread(validate_image_bytes, raw)
-                        return raw
+                        return str(current), raw
     except ProviderResultError:
         raise
     except (aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, TimeoutError) as exc:

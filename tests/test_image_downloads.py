@@ -1,8 +1,9 @@
 """结果下载的真实本机代理回归，不调用图片生成服务。"""
 
-from aiohttp import BasicAuth, web
+from aiohttp import ClientSession, ClientTimeout, encode_basic_auth, web
 from aiohttp.abc import AbstractResolver
 from socket import AF_INET
+from types import SimpleNamespace
 from typing import Any, Dict, List
 from unittest.mock import AsyncMock
 from yarl import URL
@@ -11,6 +12,93 @@ import pytest
 
 from test_review_regressions import module, serve
 from test_workspace import image_bytes
+
+
+def _use_test_proxy(monkeypatch: pytest.MonkeyPatch, url: str, *, auth: bool = True) -> None:
+    for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy", "REQUEST_METHOD"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.upper(), raising=False)
+    proxy = URL(url)
+    if auth:
+        proxy = proxy.with_user("fixture-user").with_password("fixture-password")
+    monkeypatch.setenv("http_proxy", str(proxy))
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+
+
+@pytest.mark.asyncio
+async def test_proxy_keeps_provider_authorization_across_requests() -> None:
+    http = module("infrastructure.http")
+    hits = []
+
+    async def handler(request):
+        hits.append((request.raw_path, request.host, request.headers.getall("Authorization", []),
+                     request.headers.getall("Proxy-Authorization", [])))
+        return web.Response(body=b"ok")
+
+    runner, proxy_url = await serve(handler)
+    try:
+        proxy = http.HttpProxySettings(
+            enabled=True, use_system_proxy=False, host="127.0.0.1", port=URL(proxy_url).port,
+            username="fixture-user", password="fixture-password",
+        )
+        expected = encode_basic_auth("fixture-user", "fixture-password")
+        provider = "Bearer fixture-provider"
+        url = "http://provider.invalid/fixture"
+        async with ClientSession(timeout=ClientTimeout(total=3), **proxy.aiohttp_session_kwargs()) as session:
+            for _ in range(2):
+                async with session.get(url, headers={"Authorization": provider}, **proxy.aiohttp_request_kwargs()) as response:
+                    assert await response.read() == b"ok"
+        assert hits == [(url, "provider.invalid", [provider], [expected])] * 2
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_auth_removed_when_proxy_redirects_to_no_proxy_origin(monkeypatch) -> None:
+    downloads = module("infrastructure.media.downloads")
+    proxy_type = module("infrastructure.http").HttpProxySettings
+    raw = image_bytes()
+    hits = []
+
+    async def handler(request):
+        hits.append((request.raw_path, request.headers.get("Proxy-Authorization"), request.headers.get("Authorization")))
+        if len(hits) == 1:
+            raise web.HTTPFound(base + "/final.png")
+        return web.Response(body=raw, content_type="image/png")
+
+    runner, base = await serve(handler)
+    try:
+        _use_test_proxy(monkeypatch, base)
+        target = "http://cdn.invalid/start"
+        result = await downloads.download_image(
+            target, base_url=base, proxy_settings=proxy_type(enabled=True, use_system_proxy=True), timeout_seconds=3,
+        )
+        assert result == raw
+        assert hits == [(target, encode_basic_auth("fixture-user", "fixture-password"), None), ("/final.png", None, None)]
+    finally:
+        await runner.cleanup()
+
+
+@pytest.mark.parametrize("host", ["::1", "[::1]"])
+def test_manual_proxy_formats_ipv6_and_encodes_credentials_separately(host: str) -> None:
+    proxy = module("infrastructure.http").HttpProxySettings(
+        enabled=True, use_system_proxy=False, host=host, port=7890, username="user+1", password="密/@:#fixture",
+    )
+    assert proxy.proxy_url == "http://[::1]:7890"
+    assert "fixture" not in repr(proxy)
+    assert URL(proxy.google_client_args()["proxy"]).password == proxy.password
+    assert proxy.aiohttp_request_kwargs()["proxy_headers"] == {
+        "Authorization": encode_basic_auth(proxy.username, proxy.password, encoding="utf-8")
+    }
+
+
+@pytest.mark.parametrize("host", ["http://localhost", "a:b@localhost", "[invalid]", "test%40host", "test#host", "host:8080", "foo\nhost"])
+def test_manual_proxy_rejects_invalid_authority(host: str) -> None:
+    proxy = module("infrastructure.http").HttpProxySettings(
+        enabled=True, use_system_proxy=False, host=host, port=3128,
+    )
+    with pytest.raises(ValueError, match="手动代理地址"):
+        proxy.aiohttp_request_kwargs()
 
 
 @pytest.mark.parametrize("system_proxy", [False, True])
@@ -37,9 +125,12 @@ def test_proxy_resolves_original_hosts_and_rechecks_redirects(monkeypatch, syste
         resolver = AsyncMock(return_value=["198.18.0.2"])
         monkeypatch.setattr(downloads, "_addresses", resolver)
 
+        _use_test_proxy(monkeypatch, proxy_url)
+        resolve_proxy = downloads.get_env_proxy_for_url
+
         def environment_proxy(url):
             resolutions.append(url.raw_host)
-            return URL(proxy_url), BasicAuth("fixture-user", "fixture-password")
+            return resolve_proxy(url)
 
         monkeypatch.setattr(downloads, "get_env_proxy_for_url", environment_proxy)
         proxy = proxy_type(
@@ -58,7 +149,7 @@ def test_proxy_resolves_original_hosts_and_rechecks_redirects(monkeypatch, syste
             ]
             assert [hit["host"] for hit in hits] == ["cdn.invalid", "other-cdn.invalid"]
             assert all(hit["authorization"] is None for hit in hits)
-            expected_auth = BasicAuth("fixture-user", "fixture-password").encode()
+            expected_auth = encode_basic_auth("fixture-user", "fixture-password")
             assert all(hit["proxy_authorization"] == expected_auth for hit in hits)
             assert resolutions == (["cdn.invalid", "other-cdn.invalid"] if system_proxy else [])
             resolver.assert_not_awaited()
@@ -89,7 +180,10 @@ def test_https_proxy_connect_keeps_original_authority(monkeypatch) -> None:
         monkeypatch.setattr(downloads, "_addresses", resolver)
         try:
             port = server.sockets[0].getsockname()[1]
-            proxy = proxy_type(enabled=True, use_system_proxy=False, host="127.0.0.1", port=port)
+            proxy = proxy_type(
+                enabled=True, use_system_proxy=False, host="127.0.0.1", port=port,
+                username="fixture-user", password="fixture-password",
+            )
             with pytest.raises(module("domain.errors").ProviderResultError):
                 await downloads.download_image(
                     "https://cdn.invalid:8443/result.png", base_url="https://api.invalid/v1",
@@ -97,6 +191,9 @@ def test_https_proxy_connect_keeps_original_authority(monkeypatch) -> None:
                 )
             assert len(requests) == 1
             assert requests[0].split(b"\r\n", 1)[0] == b"CONNECT cdn.invalid:8443 HTTP/1.1"
+            expected = encode_basic_auth("fixture-user", "fixture-password").encode()
+            assert b"\r\nProxy-Authorization: " + expected + b"\r\n" in requests[0]
+            assert b"\r\nAuthorization:" not in requests[0]
             resolver.assert_not_awaited()
         finally:
             server.close()
@@ -117,11 +214,7 @@ def test_system_proxy_no_proxy_redirect_keeps_direct_ip_checks(monkeypatch) -> N
 
         runner, proxy_url = await serve(handler)
         # 使用 aiohttp 实际的环境代理选择，避免只验证一个模拟的 NO_PROXY 分支。
-        for name in ("http_proxy", "https_proxy", "all_proxy", "no_proxy", "REQUEST_METHOD"):
-            monkeypatch.delenv(name, raising=False)
-            monkeypatch.delenv(name.upper(), raising=False)
-        monkeypatch.setenv("http_proxy", proxy_url)
-        monkeypatch.setenv("no_proxy", "127.0.0.1")
+        _use_test_proxy(monkeypatch, proxy_url, auth=False)
         try:
             with pytest.raises(module("domain.errors").ProviderResultError, match="非公网"):
                 await downloads.download_image(
@@ -258,6 +351,85 @@ def test_skip_ip_check_keeps_redirect_url_validation(location: str) -> None:
                     timeout_seconds=3, skip_ip_check=True,
                 )
             assert hits == ["/start"]
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("redirect", [False, True])
+def test_signed_result_url_preserves_escapes_and_retries_only_read(redirect):
+    async def run():
+        downloads = module("infrastructure.media.downloads")
+        proxy = module("infrastructure.http").HttpProxySettings.disabled()
+        path = "/fixture%2fasset.png?signature=abc%2Fdef%3D%3D&seq=2&seq=1&cmd=%7e%3f%3A"
+        hits = []
+
+        async def handler(request):
+            hits.append((request.method, request.raw_path))
+            if request.path == "/select":
+                return web.Response(status=302, headers={"Location": path})
+            if request.raw_path != path:
+                return web.Response(status=403)
+            if hits.count(("GET", path)) == 1:
+                return web.Response(status=503)
+            return web.Response(body=image_bytes(), content_type="image/png")
+
+        runner, base = await serve(handler)
+        try:
+            raw = await downloads.download_image(
+                base + ("/select" if redirect else path), base_url=base, proxy_settings=proxy, timeout_seconds=5,
+            )
+            assert raw == image_bytes()
+            assert hits == (([("GET", "/select")] if redirect else []) + [("GET", path)]) * 2
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(run())
+
+
+def test_web_material_uses_landing_origin_and_first_valid_document_base():
+    import logging
+
+    async def run():
+        materials = module("infrastructure.references.materials")
+        config = module("domain.configuration.models").DrawpicConfig()
+        hits = []
+        page = "http://source.invalid/go"
+        landing = "http://article.invalid/gallery/item/index.html"
+        asset = "http://article.invalid/gallery/assets/cover%2fabc.png?sig=a%2Fb%3D"
+        html = (
+            '<base href="../assets/"><base href="http://ignored.invalid/">'
+            '<img src="cover%2fabc.png?sig=a%2Fb%3D">'
+        )
+
+        async def handler(request):
+            hits.append((request.raw_path, request.headers.get("Referer")))
+            if request.raw_path == page:
+                return web.Response(status=302, headers={"Location": landing})
+            if request.raw_path == landing:
+                return web.Response(body=html.encode() + b" " * (600 * 1024), content_type="text/html")
+            if request.raw_path == asset:
+                return web.Response(body=image_bytes(), content_type="image/png")
+            return web.Response(status=404)
+
+        runner, base = await serve(handler)
+        try:
+            config.proxy.enabled = True
+            config.proxy.use_system_proxy = False
+            config.proxy.host = "127.0.0.1"
+            config.proxy.port = URL(base).port
+            web_api = SimpleNamespace(
+                search=AsyncMock(return_value={"results": [{"url": page}]}),
+                fetch=AsyncMock(return_value={"content": "仅有正文"}),
+            )
+            source = materials.MaterialSource(SimpleNamespace(web=web_api, logger=logging.getLogger("fixture")), config)
+            try:
+                result = await source.web("fixture")
+                assert len(result) == 1 and result[0].raw == image_bytes() and result[0].url == asset
+                assert hits == [(page, None), (landing, None), (asset, "http://article.invalid/")]
+            finally:
+                await source.close_query()
         finally:
             await runner.cleanup()
 
