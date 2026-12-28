@@ -121,7 +121,8 @@ def test_serialized_chat_reference_options_reach_agnes_generation(make_plugin, m
             if with_image:
                 await asyncio.to_thread(plugin._workspace().tasks.references.update,
                                         revision=0, operation="save", name="默认图", tags=[], raw=raw)
-            post = AsyncMock(return_value={"data": [{"b64_json": base64.b64encode(raw).decode("ascii")}]})
+            output = image_bytes("navy")
+            post = AsyncMock(return_value={"data": [{"b64_json": base64.b64encode(output).decode("ascii")}]})
             monkeypatch.setattr(module("infrastructure.providers.agnes").AgnesImage, "_post_json", post)
             llm = AsyncMock(side_effect=AssertionError("不应触发素材识别"))
             monkeypatch.setattr(plugin.ctx.llm, "generate", llm)
@@ -149,8 +150,9 @@ def test_serialized_chat_reference_options_reach_agnes_generation(make_plugin, m
             if with_image:
                 assert payload["extra_body"]["image"] == ["data:image/png;base64," + base64.b64encode(raw).decode("ascii")]
             else:
-                assert "image" not in payload["extra_body"]
+                assert payload["return_base64"] is True and "extra_body" not in payload
             send.assert_awaited_once()
+            assert send.await_args.kwargs["image_bytes_list"] == [output]
             llm.assert_not_awaited()
         finally:
             await plugin.on_unload()
@@ -207,7 +209,7 @@ def test_reference_option_formats_preserve_platform_routing_and_switches(
             module_name, class_name = adapter.split(".")
             provider_class = getattr(module(f"infrastructure.providers.{module_name}"), class_name)
             draw = AsyncMock(return_value=[raw])
-            edit = AsyncMock(return_value=[raw])
+            edit = AsyncMock(return_value=[image_bytes("navy")])
             monkeypatch.setattr(provider_class, "generate_images", draw)
             monkeypatch.setattr(provider_class, "edit_images", edit)
             if kind == "aliyun":
@@ -1265,9 +1267,12 @@ def test_chat_material_order_and_errors_do_not_silently_enable_web(tmp_path, mon
             assert stream_id == "real-stream"
             return {"stream_id": stream_id, "user_id": "1001", "group_id": "", "platform": "qq"}
 
-        async def chat(ctx, stream_id, *, message_limit):
+        async def chat(ctx, stream_id, *, message_limit, check_access, previous_for, supplied, requester_id):
+            assert requester_id == '1001'
+            check_access()
             counts["chat"] += 1
             assert message_limit == min(70, live_limit)
+            assert previous_for == "画甘雨" and supplied == []
             if chat_fails:
                 raise RuntimeError("chat service unavailable")
             return [references.ReferenceImage(image_bytes(), "chat")]
@@ -1328,7 +1333,7 @@ def test_sdk_chat_materials_read_once_with_configured_limit_and_real_images(mess
         )
         assert calls == [{"capability": "message.get_recent", "args": {
             "chat_id": "real-stream", "limit": message_limit, "hours": 24,
-            "limit_mode": "latest", "include_binary_data": True,
+            "limit_mode": "latest", "include_binary_data": False,
         }}]
         assert [image.url for image in images] == [
             f"https://example.org/{index}.png" for index in reversed(range(message_limit))
@@ -1618,19 +1623,62 @@ def test_sdk_web_pages_produce_real_image_inputs_with_original_urls(monkeypatch,
             assert url == page_url and image_content is False
             assert options["proxy_settings"].enabled is False
             assert options["skip_ip_check"] is False
-            return markup.encode("utf-8")
+            return url, markup.encode("utf-8")
 
         async def download(url, **options):
             downloads.append(url)
             return image_bytes()
 
-        monkeypatch.setattr(materials, "_download_image", document)
+        monkeypatch.setattr(materials, "fetch_media", document)
         monkeypatch.setattr(materials, "download_image", download)
         result = await materials.MaterialSource(PluginContext("material-sdk-test", rpc_call=rpc), config).web("甘雨 官方")
-        assert calls == [("web.search", {"query": "甘雨 官方", "max_results": 3}),
+        assert calls == [("web.search", {"query": "甘雨 官方", "max_results": 6}),
                          ("web.fetch", {"url": page_url})]
         assert downloads == ["https://example.org/images/ganyu.png"]
         assert len(result) == 1 and result[0].raw == image_bytes()
         assert result[0].source == "web" and result[0].url == downloads[0]
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize("sources,expected", [
+    (None, []), ("", []), (" WEB ", ["web"]), (["web", "Web"], ["web"]), ("chat", []),
+])
+def test_chat_nullable_reference_fields_preserve_opt_out_without_relaxing_public_api(make_plugin, sources, expected):
+    plugin = make_plugin(False)
+    plugin.config.general.references.allow_web_material_search = True
+    references = module("domain.references")
+    options = {"self_reference": "auto", "material_sources": sources, "web_reference_subject": None,
+               "user_request": None, "reference_ids": None, "self_reference_tags": None}
+    data = plugin._drawing_reference_options({}, options, prompt="找一张悉尼歌剧院参考图")
+    parsed = references.ChatReferenceOptions.model_validate(data)
+    assert parsed.material_sources == expected
+    assert not parsed.reference_ids and parsed.self_reference == "off"
+    assert parsed.user_request == ("找一张悉尼歌剧院参考图" if expected else "")
+    assert options["reference_ids"] is None
+    with pytest.raises(ValueError):
+        references.ReferenceOptions.model_validate({"material_sources": sources, "user_request": None})
+
+
+@pytest.mark.parametrize("flags,reason", [
+    ({"finish_reason": "length"}, "截断"), ({"completion_tokens": 2048}, "截断"),
+    ({"refusal": "declined"}, "拒绝识别"), ({"finishReason": "SAFETY"}, "拒绝识别"),
+    ({"stop_reason": "invalid_reason"}, "状态异常"),
+])
+@pytest.mark.parametrize("operation", ["self", "needs", "matches"])
+def test_reference_recognition_never_trusts_an_incomplete_affirmative(operation, flags, reason):
+    recognition = module("application.references.recognition")
+    payload = {"self": {"subject": "self"}, "needs": {"chat_followup": True, "needs": []},
+               "matches": {"matches": True}}[operation]
+    generate = AsyncMock(return_value={"success": True, "response": json.dumps(payload), **flags})
+    recognizer = recognition.ReferenceRecognizer(SimpleNamespace(llm=SimpleNamespace(generate=generate)))
+    candidate = module("domain.references").ReferenceImage(image_bytes(), "web")
+    need = recognition.MaterialNeed(subject="悉尼歌剧院", role="object", query="悉尼歌剧院", mention="悉尼歌剧院", web_search=True)
+    with pytest.raises(module("domain.task_errors").TaskRequestError, match=reason):
+        if operation == "self":
+            asyncio.run(recognizer.self_subject("画你自己", []))
+        elif operation == "needs":
+            asyncio.run(recognizer.needs("请修改上一张"))
+        else:
+            asyncio.run(recognizer.matches(candidate, need))
+    generate.assert_awaited_once()

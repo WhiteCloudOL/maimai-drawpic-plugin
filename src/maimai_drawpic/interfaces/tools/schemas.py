@@ -13,12 +13,12 @@ _MATERIAL_SOURCE_GUIDANCE = {
 }
 
 
-def _material_sources_description(sources: List[str]) -> str:
+def _material_sources_description(sources: List[str], *, self_enabled: bool = True) -> str:
     if not sources:
         return "自动取材已关闭，填 []。"
     return (
-        "只画机器人的自画像或自拍时用自我图库，设 self_reference=required。"
-        "仅缺额外素材时取材，其余填 []。"
+        ("只画机器人的自画像或自拍时用自我图库，设 self_reference=required。" if self_enabled else "")
+        + "仅缺额外素材时取材，其余填 []。"
         + "".join(_MATERIAL_SOURCE_GUIDANCE[source] for source in sources)
     )
 
@@ -54,7 +54,7 @@ EDIT_IMAGE_TOOL_PARAMETERS_SCHEMA: dict[str, Any] = {
         },
         "source_message_id": {
             "type": "string",
-            "description": "用户指定的源图消息 ID。省略时取本条或引用图。接续未引用的前图须开启聊天取材。",
+            "description": "优先填图片所在消息的 msg_id 或 quote 指向的图片消息 ID。缺少消息上下文时无法自动获取本条或引用图。",
         },
         "source_image_base64": {
             "type": "string",
@@ -158,7 +158,7 @@ STYLED_DRAW_TOOL_PARAMETERS_SCHEMA["properties"]["reference_options"] = DRAW_TOO
 
 def restrict_drawing_material_sources(
     tool_definitions: List[Dict[str, Any]], enabled: List[str],
-    prompts: Optional[Dict[str, str]] = None,
+    prompts: Optional[Dict[str, str]] = None, *, self_enabled: bool = True,
 ) -> Optional[List[Dict[str, Any]]]:
     """更新本轮工具说明及允许的素材来源，保留参数协议。"""
     updated = tool_definitions.copy()
@@ -181,17 +181,25 @@ def restrict_drawing_material_sources(
         if not isinstance(choices, list):
             continue
         allowed = [source for source in enabled if source in choices]
-        if allowed == choices and ("web" in allowed or "web_reference_subject" not in fields):
+        if self_enabled and allowed == choices and ("web" in allowed or "web_reference_subject" not in fields):
             continue
 
         if updated[index] is tool:
             updated[index] = deepcopy(tool)
-        updated_fields = updated[index]["function"]["parameters"]["properties"]["reference_options"]["properties"]
+        updated_options = updated[index]["function"]["parameters"]["properties"]["reference_options"]
+        updated_fields = updated_options["properties"]
+        if not self_enabled:
+            updated_options["description"] = "仅在需要预设图片或额外素材时填写。"
+            updated_fields.pop("self_reference_ids", None)
+            updated_fields.pop("self_reference_tags", None)
+            updated_fields["self_reference"] = {"type": "string", "enum": ["off"], "default": "off"}
+            if "user_request" in updated_fields:
+                updated_fields["user_request"]["description"] = "可选。简述取材意图，例如继续改上一张。"
         if "web" not in allowed:
             updated_fields.pop("web_reference_subject", None)
         material = updated_fields["material_sources"]
         material["maxItems"] = min(material.get("maxItems", len(allowed)), len(allowed))
-        material["description"] = _material_sources_description(allowed)
+        material["description"] = _material_sources_description(allowed, self_enabled=self_enabled)
         if allowed:
             material["items"]["enum"] = allowed
         else:

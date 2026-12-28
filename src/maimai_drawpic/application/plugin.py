@@ -3,8 +3,8 @@
 from collections.abc import Mapping
 from maibot_sdk import CONFIG_RELOAD_SCOPE_SELF, MaiBotPlugin, ON_BOT_CONFIG_RELOAD, ON_MODEL_CONFIG_RELOAD
 from pathlib import Path
-from typing import Any, ClassVar, List
 from threading import RLock
+from typing import Any, ClassVar, Iterable, List
 from weakref import WeakSet
 import asyncio
 
@@ -24,8 +24,8 @@ from ..infrastructure.storage.quotas import UserQuotaStore
 from ..infrastructure.storage.platforms import PLATFORM_NAMES, WorkspaceConfigStore, host_config, host_default_config
 from ..infrastructure.storage.results import ImageResultStore
 from ..infrastructure.observability.redaction import SecretRedactor
-from ..infrastructure.concurrency import run_owned_thread
-from .workspace.lifecycle import attach_workspace, close_workspace, prepare_workspace, refresh_runtime
+from ..infrastructure.concurrency import defer_cancellation, run_owned_thread
+from .workspace.lifecycle import attach_workspace, close_workspace, prepare_workspace, stop_workspace_admissions
 from .workspace.service import WorkspaceService
 
 
@@ -33,7 +33,7 @@ class DrawpicRuntime(MaiBotPlugin):
     """拥有服务实例及其启动、刷新和关闭过程。"""
 
     config_model = DrawpicConfig
-    config_reload_subscriptions: ClassVar[tuple[str, ...]] = ("bot", "model")
+    config_reload_subscriptions: ClassVar[Iterable[str]] = ("bot", "model")
 
     def __init__(self) -> None:
         super().__init__()
@@ -56,6 +56,8 @@ class DrawpicRuntime(MaiBotPlugin):
         self._draw_services: WeakSet[DrawService] = WeakSet()
         self._service_lifecycle_lock = RLock()
         self._closing = False
+        self._loaded = False
+        self._unloading: asyncio.Task[None] | None = None
         self._platform_store: WorkspaceConfigStore | None = None
         self._effective_config: DrawpicConfig | None = None
         self._result_store: ImageResultStore | None = None
@@ -67,7 +69,10 @@ class DrawpicRuntime(MaiBotPlugin):
         """使用宿主通用配置与已添加平台组成的运行时配置。"""
         if self._effective_config is not None:
             return self._effective_config
-        return super().config
+        configured = super().config
+        if not isinstance(configured, DrawpicConfig):
+            raise RuntimeError("绘图配置尚未初始化")
+        return configured
 
     def normalize_plugin_config(self, config_data: Mapping[str, Any] | None) -> tuple[dict[str, Any], bool]:
         """归一化配置，并把旧版独立审核节迁移到通用配置。"""
@@ -138,10 +143,11 @@ class DrawpicRuntime(MaiBotPlugin):
         for backup in backups:
             self.ctx.logger.info("旧插件数据已迁移: data_dir=%s backup=%s", self._data_dir, backup)
         self._prepare_workflows_dir()
-        self._task_store = DrawTaskStore(
-            path=self._data_dir / "draw_tasks.json", logger=self.ctx.logger, sanitize=self._redactor.redact
-        )
         self._usage_store = UserQuotaStore(path=self._data_dir / "user_quotas.json", logger=self.ctx.logger)
+        self._task_store = DrawTaskStore(
+            path=self._data_dir / "draw_tasks.json", logger=self.ctx.logger, sanitize=self._redactor.redact,
+            flush_quota=self._usage_store.retry_settlements,
+        )
 
     def _prepare_workflows_dir(self) -> None:
         """创建 ComfyUI 工作流目录及首次使用说明，不覆盖用户内容。"""
@@ -172,10 +178,13 @@ class DrawpicRuntime(MaiBotPlugin):
 
         self._task_store.bind_logger(self.ctx.logger)
         self._usage_store.bind_logger(self.ctx.logger)
+        platform_store = self._platform_store
+        if platform_store is None:
+            raise RuntimeError("尚未加载绘图平台配置")
         old_references = self._router.model_references() if isinstance(self._router, InstanceProviderRouter) else {}
         instance_configs = [
-            (record, self._platform_store.effective_config(self.get_plugin_config_data(), [record]))
-            for record in self._platform_store.providers
+            (record, platform_store.effective_config(self.get_plugin_config_data(), [record]))
+            for record in platform_store.providers
         ]
         self._router = InstanceProviderRouter(
             self.config, instance_configs, logger=self.ctx.logger, data_dir=self._data_dir
@@ -183,16 +192,16 @@ class DrawpicRuntime(MaiBotPlugin):
         references = self._router.model_references()
         renamed = {selector: references[key] for key, selector in old_references.items() if key in references}
         # 禁用平台不在活动路由中，仍须同步重命名其已有会话引用，避免卸载时写回旧名。
-        renamed.update(self._platform_store.pending_model_renames)
+        renamed.update(platform_store.pending_model_renames)
         if self._session_store is None:
             self._session_store = SessionPreferenceStore(
                 path=self._session_preferences_path,
                 router=self._router,
                 logger=self.ctx.logger,
-                persist=self._platform_store.save_preferences,
+                persist=platform_store.save_preferences,
             )
         else:
-            self._session_store.rebind_router(self._router, renamed, self._platform_store.save_preferences)
+            self._session_store.rebind_router(self._router, renamed, platform_store.save_preferences)
         self._style_prompt_resolver = StylePromptResolver(self.config.style)
         self._stream_service = ChatStreamService(self.ctx)
         self._moderation_service = DrawpicModerationService(self.config, self.ctx)
@@ -217,7 +226,7 @@ class DrawpicRuntime(MaiBotPlugin):
                 result_store=self._result_store,
             )
             self._draw_services.add(self._draw_service)
-        self._platform_store.pending_model_renames.clear()
+        platform_store.pending_model_renames.clear()
 
     def _require_router(self) -> ProviderRouter:
         """返回当前 Provider 路由器。"""
@@ -276,7 +285,14 @@ class DrawpicRuntime(MaiBotPlugin):
             await run_owned_thread(self._require_session_store().load)
             await run_owned_thread(self._task_store.load)
             await run_owned_thread(self._usage_store.load)
+            outcomes = await run_owned_thread(self._task_store.quota_settlements)
+            try:
+                await run_owned_thread(self._usage_store.retry_settlements, outcomes)
+            except OSError:
+                self.ctx.logger.exception("绘图额度恢复写入失败，将在下次使用额度时重试")
             await attach_workspace(self)
+            self._log_runtime_settings()
+            self._loaded = True
         except BaseException:
             # Runner 的 on_load 失败路径不会再调用 on_unload。只释放已创建
             # 的资源，不能保存尚未成功读取的偏好、任务或额度，覆盖旧数据。
@@ -288,92 +304,86 @@ class DrawpicRuntime(MaiBotPlugin):
             finally:
                 self.ctx.logger.removeFilter(self._redactor)
             raise
+
+    def _log_runtime_settings(self, scope: str = "", version: str = "") -> None:
+        """生命周期摘要保留在 INFO，模型明细及宿主配置刷新放在 DEBUG。"""
         router = self._require_router()
-        moderation_service = self._require_moderation_service()
+        moderation = self._require_moderation_service()
+        models = router.get_all_models()
         try:
-            resolved_default_model = router.resolve_default_model() if router.get_all_models() else ""
+            primary = router.resolve_default_model() if models else ""
         except ValueError as exc:
-            resolved_default_model = ""
+            primary = ""
             self.ctx.logger.warning("默认模型配置无效，请在工作台选择完整实例模型名称: %s", exc)
-        resolved_fallback_model = (
-            router.resolve_fallback_model(resolved_default_model) if router.get_all_models() else ""
-        )
-        fallback_unavailable_reason = (
-            router.get_fallback_model_unavailable_reason(resolved_default_model)
-            if router.get_all_models()
-            else "尚未添加绘图平台"
-        )
-        self.ctx.logger.info(
-            "麦麦绘图插件已加载: default_model=%s fallback_model=%s configured_fallback_model=%s fallback_unavailable_reason=%s timeout=%ss aliyun_models=%s openai_models=%s google_models=%s zhipu_models=%s volcengine_models=%s siliconflow_models=%s novelai_models=%s prompt_review=%s image_review=%s session_pref_count=%s task_count=%s",
-            resolved_default_model,
-            resolved_fallback_model or "未启用",
-            self.config.general.fallback_model.strip() or "未配置",
-            fallback_unavailable_reason or "",
+        unavailable = router.get_fallback_model_unavailable_reason(primary) if models else ""
+        if unavailable:
+            self.ctx.logger.warning("绘图备选模型配置无效: %s", unavailable)
+        if not scope:
+            self.ctx.logger.info(
+                "麦麦绘图插件已加载: models=%s default_model=%s task_count=%s",
+                len(models), primary or "未配置", self._task_store.get_task_count(),
+            )
+        elif scope == CONFIG_RELOAD_SCOPE_SELF:
+            self.ctx.logger.info("麦麦绘图插件配置已更新: version=%s models=%s", version, len(models))
+        self.ctx.logger.debug(
+            "绘图运行配置: scope=%s default_model=%s fallback_models=%s timeout=%ss "
+            "prompt_review=%s image_review=%s session_pref_count=%s",
+            scope or "load", primary, router.resolve_fallback_models(primary) if models else [],
             router.resolve_request_timeout_seconds(),
-            len(router.get_aliyun_models()),
-            len(router.get_openai_models()),
-            len(router.get_google_models()),
-            len(router.get_zhipu_models()),
-            len(router.get_volcengine_models()),
-            len(router.get_siliconflow_models()),
-            len(router.get_novelai_models()),
-            moderation_service.is_prompt_review_enabled(),
-            moderation_service.is_image_review_enabled(),
+            moderation.is_prompt_review_enabled(), moderation.is_image_review_enabled(),
             len(self._require_session_store().preferences),
-            self._task_store.get_task_count(),
         )
+
+    def _save_runtime_state(self) -> None:
+        """三个独立文件逐个保存。某一项失败时仍需保存其他项，且向宿主报告原始错误。"""
+        errors: List[Exception] = []
+        for name, save in (
+            ("会话偏好", self._require_session_store().save),
+            ("绘图任务", self._task_store.save),
+            ("用户额度", self._usage_store.save),
+        ):
+            try:
+                save()
+            except Exception as exc:
+                self.ctx.logger.exception("卸载时保存%s失败", name)
+                errors.append(exc)
+        if len(errors) == 1:
+            raise errors[0]
+        if errors:
+            raise ExceptionGroup("卸载时保存绘图数据失败", errors)
+
+    async def _finish_unload(self) -> None:
+        # 仍有模型工作线程或结算未退出时保留日志脱敏，等待下一次卸载。
+        try:
+            await close_workspace(self, persist=True)
+            self._loaded = False
+            self.ctx.logger.info("麦麦绘图插件已卸载")
+        finally:
+            if self._workspace_service is None:
+                self.ctx.logger.removeFilter(self._redactor)
 
     async def on_unload(self) -> None:
-        """插件卸载回调。"""
-
-        if self._draw_service is None:
+        """并发卸载共用一次收尾，调用方取消也不能跳过独立存储。"""
+        if not self._loaded:
             return
-        await close_workspace(self)
-        await asyncio.to_thread(self._require_session_store().save)
-        await asyncio.to_thread(self._task_store.save)
-        await asyncio.to_thread(self._usage_store.save)
-        self.ctx.logger.info("麦麦绘图插件已卸载")
-        self.ctx.logger.removeFilter(self._redactor)
+        if self._unloading is None:
+            self.ctx.logger.addFilter(self._redactor)
+            # 在第一次让出事件循环之前拦住提交，避免已落盘的请求赶在清理协程前开始绘图。
+            stop_workspace_admissions(self)
+            self._unloading = asyncio.create_task(self._finish_unload(), name="drawpic-unload")
+        pending = self._unloading
+        try:
+            await defer_cancellation(pending)
+        finally:
+            if self._unloading is pending:
+                self._unloading = None
 
     async def on_config_update(self, scope: str, config_data: dict[str, Any], version: str) -> None:
         """配置变更时重新初始化平台。"""
 
         del config_data
         if scope in {CONFIG_RELOAD_SCOPE_SELF, ON_MODEL_CONFIG_RELOAD, ON_BOT_CONFIG_RELOAD}:
-            await refresh_runtime(self)
-            await asyncio.to_thread(self._require_session_store().save)
-            router = self._require_router()
-            moderation_service = self._require_moderation_service()
-            try:
-                resolved_default_model = router.resolve_default_model() if router.get_all_models() else ""
-            except ValueError as exc:
-                resolved_default_model = ""
-                self.ctx.logger.warning("默认模型配置无效，请在工作台选择完整实例模型名称: %s", exc)
-            resolved_fallback_model = (
-                router.resolve_fallback_model(resolved_default_model) if router.get_all_models() else ""
-            )
-            fallback_unavailable_reason = (
-                router.get_fallback_model_unavailable_reason(resolved_default_model)
-                if router.get_all_models()
-                else "尚未添加绘图平台"
-            )
-            self.ctx.logger.info(
-                "麦麦绘图插件配置已更新: scope=%s version=%s default_model=%s fallback_model=%s configured_fallback_model=%s fallback_unavailable_reason=%s timeout=%ss aliyun_models=%s openai_models=%s google_models=%s zhipu_models=%s volcengine_models=%s siliconflow_models=%s novelai_models=%s prompt_review=%s image_review=%s task_count=%s",
-                scope,
-                version,
-                resolved_default_model,
-                resolved_fallback_model or "未启用",
-                self.config.general.fallback_model.strip() or "未配置",
-                fallback_unavailable_reason or "",
-                router.resolve_request_timeout_seconds(),
-                len(router.get_aliyun_models()),
-                len(router.get_openai_models()),
-                len(router.get_google_models()),
-                len(router.get_zhipu_models()),
-                len(router.get_volcengine_models()),
-                len(router.get_siliconflow_models()),
-                len(router.get_novelai_models()),
-                moderation_service.is_prompt_review_enabled(),
-                moderation_service.is_image_review_enabled(),
-                self._task_store.get_task_count(),
-            )
+            if self._workspace_service is None:
+                raise RuntimeError("工作台未加载，无法刷新绘图配置")
+            await self._workspace_service.reload_host_configuration(self._require_session_store().save)
+            self._log_runtime_settings(scope, version)

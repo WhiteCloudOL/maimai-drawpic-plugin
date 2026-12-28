@@ -2,7 +2,7 @@
 
 from hashlib import sha256
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Set
+from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set, Tuple
 from uuid import uuid4
 import asyncio
 import base64
@@ -10,17 +10,19 @@ import json
 import re
 
 from ...infrastructure.concurrency import run_owned_thread
-from ...infrastructure.media.images import validate_image_bytes
+from ...infrastructure.media.images import MAX_SOURCE_BYTES, validate_image_bytes
 from ...interfaces.chat.message_images import decode_image_base64
 from ...infrastructure.storage.results import ImageResultStore
 from ...infrastructure.storage.atomic import write_json_atomically
+from ...domain.models.discovery import MAX_MODEL_SELECTOR_LENGTH
 from ...domain.references import ReferenceOptions
-from ...domain.styles import StylePromptResolver
+from ..references.intent import studio_self_mode
 from ..references.service import freeze_reference_request
 from ...infrastructure.storage.reference_assets import ReferenceAssetStore
+from ...infrastructure.storage.settings import read_json_file
 from ...infrastructure.storage.tasks import DrawTaskStore
-from ...domain.task_errors import TaskRequestError, task_error
-from ..drawing.admission import update_task_owned
+from ...domain.task_errors import TaskRequestError, public_status, task_error, valid_request_id
+from ..drawing.admission import MAX_ACTIVE_REQUESTS
 from ..access import access_restricted, require_chat_access, require_integration_api
 from .preferences import validate_preferences
 
@@ -28,6 +30,12 @@ from .preferences import validate_preferences
 def validate_task_id(task_id: str) -> None:
     if not isinstance(task_id, str) or not re.fullmatch(r"[a-f0-9]{12}", task_id):
         raise ValueError("任务 ID 格式错误")
+
+
+class TaskDetail(NamedTuple):
+    data: Dict[str, Any]
+    request_id: str
+    delivery_requested: bool
 
 
 class WorkspaceTaskService:
@@ -44,11 +52,13 @@ class WorkspaceTaskService:
         get_service: Callable,
         submit_chat: Callable,
         active_services: Callable,
+        require_ready: Callable[[int | None], int],
     ) -> None:
         self.ctx, self.data_dir = ctx, data_dir
         self.task_store, self.results = task_store, results
         self.get_config, self.get_service = get_config, get_service
         self.submit_chat, self.active_services = submit_chat, active_services
+        self.require_ready = require_ready
         self.lock = asyncio.Lock()
         self.metadata_path = data_dir / "workspace_tasks.json"
         self.metadata: Dict[str, Dict[str, Any]] = {}
@@ -57,31 +67,57 @@ class WorkspaceTaskService:
     def initialize(self) -> None:
         self.references.snapshot()
         if self.metadata_path.exists():
-            self.metadata = json.loads(self.metadata_path.read_text(encoding="utf-8"))
-            if not isinstance(self.metadata, dict):
-                raise ValueError("网页任务元数据格式错误")
+            self.metadata = read_json_file(self.metadata_path)
+            if not isinstance(self.metadata, dict) or any(
+                not isinstance(value, dict) or
+                any(key in value and not isinstance(value[key], str) for key in ("request_id", "signature", "prompt", "origin"))
+                for value in self.metadata.values()
+            ):
+                raise ValueError("网页任务元数据格式错误，已保留原文件")
+        # 当前任务记录包含完整幂等映射；只为旧记录保留额外的元数据。
         self.cleanup_storage()
-        for record in self.task_store.snapshot():
-            if record["submission"]:
-                self.metadata[record["task_id"]] = record["submission"]
-            if record["status"] in {"pending", "running"}:
-                self.task_store.update_task(
-                    record["task_id"],
-                    status="failed",
-                    message="插件已重启，旧任务结果待确认，请先核对提供商记录",
-                    error=task_error("RESTART_UNCONFIRMED", "插件重启中断本地等待，未自动重新提交"),
-                )
+        interrupted = self.task_store.mark_interrupted()
+        if interrupted:
+            self.ctx.logger.warning("重启后发现未结束的绘图任务，状态待确认，未重新提交: count=%s", interrupted)
 
-    def _save_metadata(self) -> None:
-        retained = {item["task_id"] for item in self.task_store.snapshot()}
-        self.metadata = {key: value for key, value in self.metadata.items() if key in retained}
-        write_json_atomically(self.metadata_path, self.metadata)
+    def _prune_legacy_metadata(self) -> None:
+        if not self.metadata:
+            return
+        retained = self.task_store.retained_task_ids()
+        if not self.metadata.keys() <= retained:
+            remaining = {key: value for key, value in self.metadata.items() if key in retained}
+            write_json_atomically(self.metadata_path, remaining)
+            self.metadata = remaining
+
+    async def lookup_submission(self, request_id: str) -> Optional[Tuple[str, Dict[str, Any]]]:
+        """调用方在提交锁内查询。只有缺少内嵌提交信息的旧记录才信任辅助索引。"""
+        record = await asyncio.to_thread(self.task_store.find_request, request_id)
+        if record is not None:
+            return record["task_id"], record["submission"]
+        previous = None
+        for task_id, metadata in self.metadata.items():
+            if metadata.get("request_id") != request_id:
+                continue
+            task = self.task_store.get_task(task_id)
+            if task is None or task.submission:
+                continue
+            if previous is not None:
+                raise TaskRequestError("REQUEST_ID_CONFLICT", "旧任务中有重复请求编号，请按任务 ID 核对")
+            previous = (task_id, metadata)
+        return previous
 
     def _public_record(self, record: Dict[str, Any]) -> Dict[str, Any]:
         """任务诊断可被其他插件读取，不能携带提示词、内部会话键或上游凭证。"""
         record.pop("session_key", None)
+        record.pop("stream_id", None)
         record.pop("prompt", None)
         record.pop("submission", None)
+        if record["error"] is not None:
+            detail = record["error"]
+            record["error"] = task_error(
+                detail["code"], self.task_store.sanitize_message(detail["message"]),
+                retry_query=detail.get("retry_query", False), retry_submit=detail.get("retry_submit", False),
+            )
         record["message"] = self.task_store.sanitize_message(record["message"])
         if record.get("persistence_pending"):
             record["message"] += "；终态尚未落盘，请恢复存储后查询以重试保存，不会重新生成或发送"
@@ -90,9 +126,7 @@ class WorkspaceTaskService:
     async def claim_source(self, upload_id: str) -> Dict[str, Any]:
         claimed = await self.ctx.webui.claim_upload(upload_id)
         path = Path(claimed["path"])
-        if not path.resolve().is_relative_to((self.data_dir / "uploads").resolve()) or path.is_symlink():
-            raise ValueError("上传文件不属于当前插件")
-        identifier, raw = await asyncio.to_thread(self.results.retention.claim_input, path, claimed["sha256"])
+        identifier, raw = await run_owned_thread(self.results.retention.claim_input, path, claimed["sha256"])
         preview = await asyncio.to_thread(ImageResultStore._preview, raw, 480, 40000)
         return {
             "source_id": identifier,
@@ -104,31 +138,31 @@ class WorkspaceTaskService:
             raise ValueError("源图片参数必须为列表")
         if len(source_ids) + len(source_images) > 8:
             raise ValueError("最多提供 8 张源图")
-        images = []
-        for identifier in source_ids:
-            if not isinstance(identifier, str) or not re.fullmatch(r"[a-f0-9]{32}", identifier):
-                raise ValueError("源图 ID 无效")
-            path = self.data_dir / "inputs" / f"{identifier}.image"
-            if path.is_symlink() or not path.resolve().is_relative_to((self.data_dir / "inputs").resolve()):
-                raise ValueError("源图不属于当前插件")
-            try:
-                images.append(await asyncio.to_thread(path.read_bytes))
-            except FileNotFoundError:
-                raise ValueError("源图片已过期或被清理，请重新上传") from None
-        for encoded in source_images:
-            if not isinstance(encoded, str) or len(encoded) > 8 * 1024 * 1024:
-                raise ValueError("接口源图必须是真实 Base64，单张编码最多 8 MiB")
-            decoded = await asyncio.to_thread(decode_image_base64, encoded)
-            if decoded is None:
-                raise ValueError("无法解码源图片")
-            images.append(decoded)
-        for raw in images:
-            if len(raw) > 20 * 1024 * 1024:
-                raise ValueError("单张源图片不能超过 20 MiB")
-            await asyncio.to_thread(validate_image_bytes, raw)
-        if sum(map(len, images)) > 40 * 1024 * 1024:
-            raise ValueError("源图片总大小不能超过 40 MiB")
-        return await asyncio.to_thread(lambda: list({sha256(raw).digest(): raw for raw in images}.values()))
+        if not source_ids and not source_images:
+            return []
+
+        def read_sources() -> List[bytes]:
+            images: Dict[bytes, bytes] = {}
+            total = 0
+
+            def add(raw: bytes) -> None:
+                nonlocal total
+                total += len(raw)
+                if total > MAX_SOURCE_BYTES:
+                    raise ValueError("源图片总大小不能超过 40 MiB")
+                digest = sha256(raw).digest()
+                if digest not in images:
+                    images[digest] = validate_image_bytes(raw)
+
+            for identifier in source_ids:
+                add(self.results.retention.read_input(identifier))
+            for encoded in source_images:
+                if not isinstance(encoded, str) or len(encoded) > 8 * 1024 * 1024:
+                    raise ValueError("接口源图必须是真实 Base64，单张编码最多 8 MiB")
+                add(decode_image_base64(encoded))
+            return list(images.values())
+
+        return await asyncio.to_thread(read_sources)
 
     async def submit(
         self,
@@ -148,6 +182,7 @@ class WorkspaceTaskService:
         novelai_artist_tags: str | None = None,
         require_existing_stream: bool = False,
         reference_options_json: str = "",
+        reference_stream_id: str = "",
         simple_signature: str = "",
     ) -> Dict[str, Any]:
         if origin == "plugin":
@@ -155,7 +190,7 @@ class WorkspaceTaskService:
         if not isinstance(prompt, str) or not prompt.strip() or len(prompt) > 16000:
             raise ValueError("提示词应为 1～16000 个字符")
         if not all(
-            isinstance(value, str) for value in (model, negative_prompt, style, task_type, stream_id, request_id)
+            isinstance(value, str) for value in (model, negative_prompt, style, task_type, stream_id, request_id, reference_stream_id)
         ):
             raise ValueError("绘图文本参数必须为字符串")
         if task_type not in {"draw", "edit_image"}:
@@ -164,9 +199,16 @@ class WorkspaceTaskService:
             raise ValueError("参考选项必须是 60 KiB 以内的 JSON 文本")
         reference_options = ReferenceOptions.model_validate_json(reference_options_json) if reference_options_json.strip() else ReferenceOptions()
         reference_values = reference_options.model_dump(exclude_defaults=True)
-        if len(negative_prompt) > 16000 or len(model) > 200 or len(style) > 80 or len(stream_id) > 200:
+        if reference_stream_id:
+            if origin != "webui" or stream_id or "chat" not in reference_options.material_sources:
+                raise ValueError("独立的取材会话仅用于工作台本地查看的聊天取材任务")
+            if len(reference_stream_id) > 200 or reference_stream_id != reference_stream_id.strip():
+                raise ValueError("取材会话无效")
+        if len(model) > MAX_MODEL_SELECTOR_LENGTH:
+            raise ValueError(f"平台和模型的完整名称不能超过 {MAX_MODEL_SELECTOR_LENGTH} 个字符")
+        if len(negative_prompt) > 16000 or len(style) > 80 or len(stream_id) > 200:
             raise ValueError("绘图参数超过长度限制")
-        if request_id and not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", request_id):
+        if request_id and not valid_request_id(request_id):
             raise ValueError("request_id 应为 8～80 位字母、数字、下划线或横线")
         if (
             source_ids is not None
@@ -193,6 +235,8 @@ class WorkspaceTaskService:
             signature_values.append(options)
         if reference_values:
             signature_values.append({"reference_options": reference_values})
+        if reference_stream_id:
+            signature_values.append({"reference_stream_id": reference_stream_id})
         if simple_signature:
             signature_values = ["simple", simple_signature]
         signature = await asyncio.to_thread(
@@ -208,24 +252,16 @@ class WorkspaceTaskService:
                 require_integration_api(self.get_config().general, self.ctx.logger, "submit")
             if context:
                 require_chat_access(self.get_config().general, context, self.ctx.logger)
-            retained = await asyncio.to_thread(self.task_store.retained_task_ids)
-            self.metadata = {key: value for key, value in self.metadata.items() if key in retained}
             if request_id:
-                persisted = await asyncio.to_thread(self.task_store.find_request, request_id)
-                previous = next(
-                    ((key, value) for key, value in self.metadata.items() if value["request_id"] == request_id), None
-                )
-                if persisted is not None:
-                    previous = (persisted["task_id"], persisted["submission"])
+                previous = await self.lookup_submission(request_id)
                 if previous is not None:
-                    if previous[1]["signature"] != signature:
+                    if previous[1].get("signature") != signature:
                         raise TaskRequestError("REQUEST_ID_CONFLICT", "相同 request_id 不能用于不同绘图参数")
                     return {"task_id": previous[0], "reused": True}
-            if not self.get_config().plugin.enabled:
-                raise ValueError("绘图插件已停用，请先启用插件")
-            if sum(len(service.background_tasks) for service in self.active_services()) >= 4:
+            revision = self.require_ready(None)
+            if sum(len(service.background_tasks) for service in self.active_services()) >= MAX_ACTIVE_REQUESTS:
                 raise TaskRequestError(
-                    "CONCURRENCY_LIMIT", "已有 4 个绘图任务正在执行，请等待完成后再提交", retry_submit=True
+                    "CONCURRENCY_LIMIT", f"已有 {MAX_ACTIVE_REQUESTS} 个绘图任务正在执行，请等待完成后再提交", retry_submit=True
                 )
             images = await self._sources(source_ids or [], source_images or [])
             if task_type == "draw" and images:
@@ -239,27 +275,21 @@ class WorkspaceTaskService:
             await asyncio.to_thread(router.validate_forced_command_task, resolved_model, task_type)
             if images:
                 router.validate_local_source_images(resolved_model)
+            config = self.get_config()
+            refs = config.general.references
+            if (origin == "webui" and task_type == "edit_image" and refs.self_reference_enabled
+                    and reference_options.self_reference == "auto"):
+                reference_options.self_reference = studio_self_mode(prompt, refs.self_names)
+                if reference_options.self_reference == "off":
+                    reference_options.self_reference_ids = []
+                    reference_options.self_reference_tags = []
             preparation = await freeze_reference_request(
-                ctx=self.ctx, config=self.get_config(), store=self.references, streams=service.stream_service,
-                prompt=prompt, style=style, negative=negative_prompt, stream_id=stream_id,
+                ctx=self.ctx, config=config, store=self.references, streams=service.stream_service,
+                prompt=prompt, style=style, negative=negative_prompt, stream_id=stream_id or reference_stream_id,
                 options=reference_options, images=images, urls=[""] * len(images), required_mode=task_type,
                 get_config=self.get_config,
             )
-            known = list(images)
-            known.extend(preparation.frozen[key].raw for key in reference_options.reference_ids)
-            if reference_options.self_reference == "required":
-                known.extend(preparation.frozen[key].raw for key in preparation.self_ids)
-            selected_preset = StylePromptResolver(preparation.config.style).select_for_task(
-                style, task_type, reference_options.user_request or prompt,
-            )
-            if selected_preset is not None:
-                known.extend(preparation.frozen[binding.asset_id].raw for binding in selected_preset.reference_bindings)
-            unique_sizes = await asyncio.to_thread(lambda: {sha256(raw).digest(): len(raw) for raw in known})
-            if len(unique_sizes) > 8 or sum(unique_sizes.values()) > 40 * 1024 * 1024:
-                raise TaskRequestError("REFERENCE_LIMIT_EXCEEDED", "合并后的源图最多 8 张、总计 40 MiB")
-            router.validate_source_image_count(resolved_model, len(unique_sizes))
-            if known:
-                router.validate_local_source_images(resolved_model)
+            await preparation.validate_known_inputs(router, resolved_model)
             submission = {
                 "origin": origin,
                 "request_id": request_id or uuid4().hex,
@@ -267,7 +297,8 @@ class WorkspaceTaskService:
                 "prompt": prompt,
                 "style": style,
             }
-            submission["reference_options"] = reference_values
+            # 原话参与签名及当前任务的识别，不额外写入本地工作台历史。
+            submission["reference_options"] = {key: value for key, value in reference_values.items() if key != "user_request"}
             if simple_signature:
                 submission["simple_signature"] = simple_signature
             submission["reference_versions"] = {key: image.version for key, image in preparation.frozen.items()}
@@ -281,6 +312,7 @@ class WorkspaceTaskService:
                     if not context:
                         raise TaskRequestError("STREAM_UNAVAILABLE", "必须提供当前实例中已存在的真实聊天流 ID")
                     require_chat_access(self.get_config().general, context, self.ctx.logger)
+                self.require_ready(revision)
                 result = await self.submit_chat(
                     prompt=prompt,
                     stream_id=stream_id,
@@ -299,6 +331,7 @@ class WorkspaceTaskService:
                     reference_preparation=preparation,
                 )
             else:
+                self.require_ready(revision)
                 result = await service.start_background_image_request(
                     prompt=prompt,
                     stream_id="",
@@ -315,54 +348,57 @@ class WorkspaceTaskService:
                     reference_preparation=preparation,
                 )
             task_id = result["task_id"]
-            self.metadata[task_id] = submission
             return {"task_id": task_id, "reused": False}
 
-    async def tasks(self, *, page: int = 1, status: str = "", search: str = "") -> Dict[str, Any]:
+    async def task_page(self, *, page: int, status: str, search: str) -> Dict[str, Any]:
+        """工作台和联动共用筛选、排序和一次终态重试，不为每一行重复尝试写盘。"""
         if type(page) is not int or not 1 <= page <= 100:
             raise ValueError("分页参数无效")
-        if status and status not in {"pending", "running", "completed", "failed", "rejected"}:
+        statuses = ("pending", "running", "completed", "failed", "rejected", "cancelled", "unconfirmed")
+        if not isinstance(status, str) or status and status not in statuses:
             raise ValueError("任务状态无效")
-        if len(search) > 200:
-            raise ValueError("搜索内容过长")
-        await asyncio.to_thread(self.task_store.retry_pending_terminal)
-        records = await asyncio.to_thread(self.task_store.snapshot)
+        if not isinstance(search, str) or len(search) > 200:
+            raise ValueError("搜索内容应为不超过 200 个字符的文本")
+        await run_owned_thread(self.task_store.retry_pending_terminal)
+        records = await asyncio.to_thread(self.task_store.summaries)
         records.sort(key=lambda item: item["created_at"], reverse=True)
-        counts = {
-            name: sum(item["status"] == name for item in records)
-            for name in ("pending", "running", "completed", "failed", "rejected")
-        }
+        counts = dict.fromkeys(statuses, 0)
+        for item in records:
+            item["status"] = public_status(item["status"], item["error"])
+            counts[item["status"]] += 1
+        keyword = search.casefold()
         filtered = [
             item
             for item in records
             if (not status or item["status"] == status)
             and (
-                not search
-                or search.casefold()
+                not keyword
+                or keyword
                 in f"{item['task_id']} {item['model']} {item['provider']} {item['message']}".casefold()
             )
         ]
         active = self._active_ids()
         deletable = [item["task_id"] for item in filtered
-                     if item["status"] in {"completed", "failed", "rejected"}
+                     if item["status"] not in {"pending", "running"}
                      and not item.get("persistence_pending") and item["task_id"] not in active]
-        items = filtered[(page - 1) * 12 : page * 12]
-        for item in items:
+        return {
+            "items": filtered[(page - 1) * 12 : page * 12], "total": len(filtered), "page": page,
+            "page_size": 12, "counts": counts, "deletable_ids": deletable,
+        }
+
+    async def tasks(self, *, page: int = 1, status: str = "", search: str = "") -> Dict[str, Any]:
+        snapshot = await self.task_page(page=page, status=status, search=search)
+        items = snapshot["items"]
+        cards = await asyncio.to_thread(self.results.task_cards, [item["task_id"] for item in items])
+        for item, card in zip(items, cards, strict=True):
             self._public_record(item)
-            item["origin"] = self.metadata.get(item["task_id"], {}).get("origin", "chat")
-            images = await asyncio.to_thread(self.results.images, item["task_id"])
-            item["image_count"] = len(images)
-            item["thumbnail"] = (
-                (await asyncio.to_thread(self.results.preview, item["task_id"], 0, True))["data_url"]
-                if images
-                else None
-            )
-        return {"items": items, "total": len(filtered), "page": page, "page_size": 12, "counts": counts,
-                "deletable_ids": deletable}
+            if not item["origin"]:
+                item["origin"] = self.metadata.get(item["task_id"], {}).get("origin", "chat")
+            item.update(card)
+        return snapshot
 
     def _active_ids(self) -> Set[str]:
-        return {task.get_name().removeprefix("maimai-drawpic:") for service in self.active_services()
-                for task in tuple(service.background_tasks) if not task.done()}
+        return {task_id for service in self.active_services() for task_id in service.active_task_ids}
 
     async def delete(self, task_ids_json: str) -> Dict[str, Any]:
         """只删除用户确认过的 ID 快照。确认后结束的新任务不会被清空。"""
@@ -393,6 +429,9 @@ class WorkspaceTaskService:
         remaining = {key: value for key, value in self.metadata.items() if key not in selected}
 
         def commit() -> None:
+            if len(remaining) == len(self.metadata):
+                self.task_store.delete_finished(selected)
+                return
             write_json_atomically(self.metadata_path, remaining)
             try:
                 self.task_store.delete_finished(selected)
@@ -405,17 +444,33 @@ class WorkspaceTaskService:
 
     async def detail(self, task_id: str, *, include_prompt: bool = False) -> Dict[str, Any]:
         validate_task_id(task_id)
-        await asyncio.to_thread(self.task_store.retry_pending_terminal)
-        record = next(
-            (item for item in await asyncio.to_thread(self.task_store.snapshot) if item["task_id"] == task_id), None
-        )
+        await run_owned_thread(self.task_store.retry_pending_terminal)
+        detail = await asyncio.to_thread(self.read_detail, task_id, include_prompt=include_prompt)
+        return detail.data
+
+    def read_detail(self, task_id: str, *, include_prompt: bool = False) -> TaskDetail:
+        """在线程中读取一条快照。公开的请求编号、是否投递和终态取自同一次读取。"""
+        record = self.task_store.task_snapshot(task_id)
         if record is None:
-            raise ValueError("当前实例不存在该任务")
-        self._public_record(record)
-        record["images"] = await asyncio.to_thread(self.results.images, task_id)
+            raise TaskRequestError("TASK_NOT_FOUND", "当前实例不存在该任务或记录已淘汰")
+        source = record["submission"] or self.metadata.get(task_id, {})
+        delivery_requested = bool(record["stream_id"])
         if include_prompt:
-            record["prompt"] = self.metadata.get(task_id, {}).get("prompt", "")
-        return record
+            prepared = record["submission"].get("prepared_references")
+            if isinstance(prepared, dict):
+                record["prepared_references"] = prepared
+        self._public_record(record)
+        try:
+            record["images"] = self.results.images(task_id)
+        except TaskRequestError as exc:
+            record["images"] = []
+            record["error"] = record["error"] or task_error(exc.code, str(exc))
+            if include_prompt:
+                record["cache_warning"] = str(exc)
+        if include_prompt:
+            record["status"] = public_status(record["status"], record["error"])
+            record["prompt"] = source.get("prompt", "")
+        return TaskDetail(record, source.get("request_id", ""), delivery_requested)
 
     async def cancel(self, task_id: str) -> Dict[str, Any]:
         validate_task_id(task_id)
@@ -427,41 +482,34 @@ class WorkspaceTaskService:
         if record.status not in {"pending", "running"}:
             raise ValueError("该任务已经结束")
         for service in self.active_services():
+            if record.status == "pending" and service.cancel_admission(task_id):
+                return {"task_id": task_id, "cancelled": False, "cancel_requested": True,
+                        "message": "已请求取消，正在完成任务登记"}
             task = next(
                 (task for task in service.background_tasks if task.get_name() == f"maimai-drawpic:{task_id}"), None
             )
             if task is not None:
                 if not task.cancel():
                     raise ValueError("该任务已经结束")
-                _, pending = await asyncio.wait({task}, timeout=service.CANCEL_WAIT_SECONDS)
-                if pending:
+                if not await service.wait_cancellation(task_id, task):
                     return {"task_id": task_id, "cancelled": False, "cancel_requested": True,
-                            "message": "取消已请求，仍等待本地工作线程退出；不代表上游撤单或停止计费"}
-                await service.wait_settlement()
-                settled = await self.detail(task_id)
-                if settled["status"] not in {"pending", "running"}:
-                    if (settled.get("error") or {}).get("code") == "CANCELLED":
-                        return {"task_id": task_id, "cancelled": True}
-                    raise ValueError("该任务已经结束")
+                            "message": "取消已请求，正在等待任务收尾，不代表上游撤单或停止计费"}
                 # Cancellation may lose to a shielded completion/settlement. Never
                 # overwrite the actual result just because cancel() was requested.
-                if not task.cancelled():
-                    raise ValueError("该任务已经结束")
-                await update_task_owned(
-                    self.task_store,
-                    task_id,
-                    status="failed",
-                    message="任务已取消",
-                    error=task_error("CANCELLED", "本地等待已取消，不代表上游撤单或停止计费"),
-                )
-                return {"task_id": task_id, "cancelled": True}
+                settled = self.task_store.get_task(task_id)
+                if settled is None or settled.status in {"pending", "running"}:
+                    return {"task_id": task_id, "cancelled": False, "cancel_requested": True,
+                            "message": "取消已请求，请稍后查询任务状态"}
+                if settled.error and settled.error["code"] == "CANCELLED":
+                    return {"task_id": task_id, "cancelled": True}
+                raise ValueError("该任务已经结束")
         raise ValueError("任务已不在当前执行队列中")
 
     def cleanup_storage(self, protected: set[str] | None = None) -> dict:
         pending = self.results.recover_deletions(self.task_store.retained_task_ids())
         if pending:
             self.ctx.logger.warning("已删除任务仍有图片目录待清理: count=%s", pending)
-        self._save_metadata()
+        self._prune_legacy_metadata()
         inputs = self.results.retention.prune_inputs()
         results = self.results.cleanup(protected or set())
         return {"inputs": inputs["removed"], "results": results["removed"]}

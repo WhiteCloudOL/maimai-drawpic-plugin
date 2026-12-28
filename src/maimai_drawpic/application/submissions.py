@@ -1,22 +1,28 @@
-"""runtime/requests.py 的插件组件。"""
+"""聊天绘图任务提交、素材准备及结果通知。"""
 
 from hashlib import sha256
 from pydantic import ValidationError
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, TYPE_CHECKING
 from uuid import uuid4
 import asyncio
 import json
 
 from ..domain.task_errors import TaskRequestError
+from ..infrastructure.observability.redaction import validation_message
+from ..domain.references import ChatReferenceOptions
 from .access import require_chat_access, require_integration_api
-from ..infrastructure.concurrency import wait_owned
+from .references.intent import command_reference_options
+from .references.service import ReferencePreparation, freeze_reference_request
+
+if TYPE_CHECKING:
+    from ....plugin import DrawpicPlugin
 
 
 class RequestMixin:
-    """runtime/requests.py 对应的插件行为。"""
+    """校验当前会话请求并将额度凭据交给后台任务。"""
 
     async def _start_background_image_request(
-        self,
+        self: "DrawpicPlugin",
         *,
         prompt: str,
         stream_id: str,
@@ -26,8 +32,8 @@ class RequestMixin:
         style_negative_prompt_template: Optional[str] = None,
         requested_novelai_mode: str = "",
         requested_novelai_artist_tags: Optional[str] = None,
-        source_image_bytes_list: list[bytes] | None = None,
-        source_image_urls: list[str] | None = None,
+        source_image_bytes_list: Optional[List[bytes]] = None,
+        source_image_urls: Optional[List[str]] = None,
         matched_message_id: str = "",
         user_id: str = "",
         group_id: str = "",
@@ -35,16 +41,19 @@ class RequestMixin:
         notify_start: bool = True,
         defer_prompt_review: bool = False,
         submission: Optional[Dict[str, Any]] = None,
-        reference_preparation: Any = None,
+        reference_preparation: Optional[ReferencePreparation] = None,
         use_reference_features: bool = False,
         reference_options: Optional[Dict[str, Any]] = None,
         drawing_style: str = "",
         reference_task_type: str = "",
+        message_sender: str = "",
         from_command: bool = False,
     ) -> dict[str, Any]:
         """按当前会话设置启动后台绘图，源图为空时文生图，存在源图时图生图。"""
 
         draw_service = self._require_draw_service()
+        workspace = self._workspace()
+        revision = workspace.require_submission_ready()
         with draw_service.submission_scope():
             if submission and submission.get("origin") == "plugin":
                 require_integration_api(self.config.general, self.ctx.logger, "submit_chat")
@@ -73,25 +82,21 @@ class RequestMixin:
                 raise ValueError("源图 URL 数量必须与源图数量一致")
             # 风格入口已解析的模板（含显式无风格的空串）直接沿用，普通入口只套用一次默认风格。
             if use_reference_features and reference_preparation is None:
-                from ..domain.references import ChatReferenceOptions, ReferenceOptions
-                from .references.service import freeze_reference_request
-
                 refs = self.config.general.references
-                values = dict(reference_options or {})
-                values.setdefault("self_reference", "auto" if refs.self_reference_enabled else "off")
-                values.setdefault("material_sources", refs.enabled_material_sources)
-                options_model = ReferenceOptions if from_command else ChatReferenceOptions
                 try:
-                    options = options_model.model_validate(values)
+                    options = (
+                        command_reference_options(prompt, refs) if from_command
+                        else ChatReferenceOptions.model_validate(reference_options or {})
+                    )
                 except ValidationError as exc:
-                    detail = exc.errors(include_input=False, include_url=False, include_context=False)[0]["msg"]
-                    raise TaskRequestError("INVALID_REFERENCE_OPTIONS", f"参考选项无效：{detail.removeprefix('Value error, ')}") from None
+                    raise TaskRequestError("INVALID_REFERENCE_OPTIONS", f"参考选项无效：{validation_message(exc)}") from None
                 reference_preparation = await freeze_reference_request(
                     ctx=self.ctx, config=self.config, store=self._workspace().tasks.references,
                     streams=draw_service.stream_service, prompt=prompt, style=drawing_style, negative=request_negative_prompt,
                     stream_id=resolved_stream_id, options=options,
                     images=normalized_source_images, urls=normalized_source_urls,
                     required_mode=reference_task_type,
+                    requester_id=resolved_user_id if from_command or message_sender == resolved_user_id else "",
                     get_config=lambda: self.config,
                 )
                 style_negative_prompt_template = ""
@@ -106,6 +111,8 @@ class RequestMixin:
                     ).encode("utf-8")).hexdigest())
                     submission = {"origin": "chat", "request_id": uuid4().hex, "signature": signature,
                                   "prompt": prompt, "style": drawing_style}
+                # 原话参与识别和签名，但不随元数据写入任务记录。
+                details["reference_options"].pop("user_request", None)
                 submission = {**submission, **details}
             if style_negative_prompt_template is None and reference_preparation is None:
                 resolved_style = self._require_style_prompt_resolver().resolve(
@@ -139,25 +146,16 @@ class RequestMixin:
                 task_type = reference_preparation.expected_mode or task_type
                 if not reference_preparation.expected_mode and not draw_service.router.evaluate_model_task_capability(resolved_model, task_type).allowed:
                     task_type = "edit_image"
-            # 火山引擎使用统一模型列表，按模型名能力标记和全局黑名单提前校验。
-            check_model = resolved_model
-            if provider_name == "volcengine":
-                try:
-                    check_model = draw_service.router.resolve_volcengine_model_for_task(
-                        resolved_model,
-                        task_type,
-                    )
-                except ValueError:
-                    check_model = resolved_model
+            # 由同一能力入口处理平台限制、模型标记和手动名单。
             capability = draw_service.router.evaluate_model_task_capability(
-                check_model,
+                resolved_model,
                 task_type,
             )
             if not capability.allowed:
                 self.ctx.logger.warning(
                     "拒绝提交模型不支持的绘图任务: model=%s provider=%s task_type=%s "
                     "capability_source=%s source_image_count=%s reason=%s",
-                    check_model,
+                    resolved_model,
                     provider_name,
                     task_type,
                     capability.source,
@@ -167,80 +165,48 @@ class RequestMixin:
                 task_hint = "图生图" if task_type == "draw" else "文生图"
                 raise ValueError(f"{capability.reason}。请改用 /绘图 {task_hint} <prompt>，或切换到支持当前任务的模型")
 
-            draw_service.router.validate_source_image_count(check_model, len(normalized_source_images))
+            if reference_preparation is not None:
+                await reference_preparation.validate_known_inputs(draw_service.router, resolved_model)
+            else:
+                draw_service.router.validate_source_image_count(resolved_model, len(normalized_source_images))
             if not defer_prompt_review:
                 await draw_service.review_prompt_or_raise(prompt)
-            reservation_task = asyncio.create_task(asyncio.to_thread(
-                self._reserve_draw_quota,
-                resolved_user_id,
-                resolved_group_id,
-                resolved_stream_id,
-                return_reservation=True,
-            ))
-
-            async def settle_quota(operation, *args, **kwargs) -> None:
-                async def settle() -> None:
-                    for attempt in range(3):
-                        try:
-                            await asyncio.to_thread(operation, *args, **kwargs)
-                            return
-                        except OSError as exc:
-                            if attempt == 2:
-                                raise
-                            self.ctx.logger.warning(
-                                "绘图额度结算暂时失败，将重试同一凭据: attempt=%s error=%s", attempt + 1, exc
-                            )
-                            await asyncio.sleep(0.05 * (attempt + 1))
-
-                # Cancellation cannot abandon a settlement, and retries only touch
-                # the same idempotent reservation, never the provider request.
-                await wait_owned(asyncio.create_task(settle()))
-
-            async def refund(reservation, task_id: str = "") -> None:
-                if reservation is not None:
-                    await settle_quota(
-                        self._refund_draw_quota,
-                        reservation.quota_key,
-                        resolved_group_id,
-                        resolved_stream_id,
-                        task_id,
-                        reservation=reservation,
-                    )
-
-            try:
-                quota_allowed, quota_message, reservation = await asyncio.shield(reservation_task)
-            except asyncio.CancelledError:
-                _, _, reservation = await wait_owned(reservation_task)
-                await refund(reservation)
-                raise
-            if not quota_allowed:
-                raise PermissionError(quota_message)
+            reservation = await self._reserve_submission_quota(
+                resolved_user_id, resolved_group_id, resolved_stream_id, resolved_platform,
+            )
 
             async def _refund_and_notify(task_id: str, status: str, reason: str) -> None:
-                await refund(reservation, task_id)
-                await self._send_draw_failure_notice(
-                    reason=reason,
-                    stream_id=resolved_stream_id,
-                    user_id=resolved_user_id,
-                    group_id=resolved_group_id,
-                    platform=resolved_platform,
-                    task_id=task_id,
-                    status=status,
-                    from_command=from_command,
-                )
+                # 额度文件故障必须保留诊断，也不能阻止命令或已开启的失败通知。
+                try:
+                    await self._settle_submission_quota(
+                        reservation, resolved_group_id, resolved_stream_id, task_id=task_id, consumed=False,
+                    )
+                finally:
+                    await self._send_draw_failure_notice(
+                        reason=reason,
+                        stream_id=resolved_stream_id,
+                        user_id=resolved_user_id,
+                        group_id=resolved_group_id,
+                        platform=resolved_platform,
+                        task_id=task_id,
+                        status=status,
+                        from_command=from_command,
+                    )
 
             async def _handle_task_successful(task_id: str, status: str, reason: str) -> None:
                 if status == "delivery_unconfirmed":
                     # 生成已完成；没有一张获得发送回执时沿用原额度规则。
                     await _refund_and_notify(task_id, status, reason)
                     return
-                if reservation is not None:
-                    await settle_quota(self._commit_draw_quota, reservation)
+                await self._settle_submission_quota(
+                    reservation, resolved_group_id, resolved_stream_id, task_id=task_id, consumed=True,
+                )
 
             try:
                 require_chat_access(self.config.general, live_context, self.ctx.logger)
                 if submission and submission.get("origin") == "plugin":
                     require_integration_api(self.config.general, self.ctx.logger, "submit_chat")
+                workspace.require_submission_ready(revision)
                 return await draw_service.start_background_image_request(
                     prompt=prompt,
                     stream_id=resolved_stream_id,
@@ -263,7 +229,10 @@ class RequestMixin:
                     on_task_unsuccessful=_refund_and_notify,
                     on_task_successful=_handle_task_successful,
                     submission=submission,
+                    quota_reservation_id=reservation.reservation_id if reservation is not None else "",
                 )
             except (Exception, asyncio.CancelledError):
-                await refund(reservation)
+                await self._settle_submission_quota(
+                    reservation, resolved_group_id, resolved_stream_id, consumed=False,
+                )
                 raise

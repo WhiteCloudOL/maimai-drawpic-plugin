@@ -266,3 +266,76 @@ def test_application_commit_removes_token_without_refunding(tmp_path):
     plugin._refund_draw_quota(token.quota_key, "10000", "stream", reservation=token)
     assert plugin._usage_store.records[token.quota_key].used == 1
     assert plugin._usage_store.records[token.quota_key].reservation_ids == []
+
+
+def test_recovery_skips_unconfirmed_and_unassociated_reservations(tmp_path):
+    storage = import_module(f"{_PACKAGE}.src.maimai_drawpic.infrastructure.storage.tasks")
+    tasks = storage.DrawTaskStore(tmp_path / "tasks.json")
+    store = make_store(tmp_path)
+    interrupted, cancelled, rejected, legacy, delivered = [reserve(store) for _ in range(5)]
+    for token, status, sent in (
+        (interrupted, "running", 0), (cancelled, "failed", 0), (rejected, "rejected", 0), (delivered, "failed", 1),
+    ):
+        task = tasks.create_task(
+            session_key="user", stream_id="mock-stream", task_type="draw", prompt="", model="model",
+            provider="mock", message="", quota_reservation_id=token.reservation_id,
+        )
+        error = {"code": "CANCELLED", "message": "cancelled"} if status == "failed" else None
+        tasks.update_task(task.task_id, status=status, message="", sent_count=sent, error=error)
+    for _ in range(2):
+        tasks.load()
+        store.load()
+        store.retry_settlements(tasks.quota_settlements())
+        tasks.mark_interrupted()
+        assert store.records["user"].used == 3
+        assert store.records["user"].reservation_ids == [interrupted.reservation_id, legacy.reservation_id]
+        assert store.refund_reservation(delivered) == 2
+
+
+def test_pending_charge_survives_failed_write_and_late_refund(tmp_path, monkeypatch):
+    store = make_store(tmp_path)
+    charged = reserve(store)
+    refunded = reserve(store)
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save", fail_save)
+        with pytest.raises(OSError):
+            store.commit_reservation(charged)
+        with pytest.raises(OSError):
+            store.refund_reservation(refunded)
+    assert store.refund_reservation(charged) == 4
+    store.load()
+    assert store.records["user"].used == 1
+    assert not store.records["user"].reservation_ids
+
+
+@pytest.mark.parametrize("prune", [False, True])
+def test_task_removal_preserves_evidence_until_quota_recovers(tmp_path, monkeypatch, prune):
+    storage = import_module(f"{_PACKAGE}.src.maimai_drawpic.infrastructure.storage.tasks")
+    store = make_store(tmp_path)
+    token = reserve(store)
+    tasks = storage.DrawTaskStore(tmp_path / "tasks.json", flush_quota=store.retry_settlements)
+    tasks.MAX_TASK_RECORDS = 1
+    params = dict(session_key="user", stream_id="chat", task_type="draw", prompt="", model="m", provider="mock", message="")
+    original = tasks.create_task(**params, quota_reservation_id=token.reservation_id)
+    tasks.update_task(original.task_id, status="failed", message="", error={"code": "CANCELLED", "message": "cancelled"})
+    before = tasks.path.read_bytes()
+
+    def remove_record():
+        if prune:
+            tasks.create_task(**params)
+        else:
+            tasks.delete_finished({original.task_id})
+
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "save", fail_save)
+        with pytest.raises(OSError):
+            store.refund_reservation(token)
+        with pytest.raises(OSError):
+            remove_record()
+        assert tasks.path.read_bytes() == before
+        assert tasks.retained_task_ids() == {original.task_id}
+    remove_record()
+    assert original.task_id not in tasks.retained_task_ids()
+    store.load()
+    assert store.records["user"].used == 0
+    assert store.records["user"].reservation_ids == []

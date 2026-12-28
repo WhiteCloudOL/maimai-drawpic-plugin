@@ -486,7 +486,7 @@ def test_style_descriptions_are_structured_and_backward_compatible() -> None:
 
     legacy_preset = StylePresetConfig(name="旧风格")
     assert legacy_preset.description == ""
-    assert DrawpicConfig().plugin.config_version == "2.58.0"
+    assert DrawpicConfig().plugin.config_version == "2.59.0"
 
     resolver = StylePromptResolver(
         StyleConfig(
@@ -820,6 +820,10 @@ def test_background_tasks_are_concurrent_and_user_isolated() -> None:
             return 10
 
         @staticmethod
+        def resolve_model_request_timeout_seconds(model: str) -> int:
+            return 10
+
+        @staticmethod
         def get_negative_prompt_config(model: str):
             return types.SimpleNamespace(negative_prompt_enabled=True)
 
@@ -1053,7 +1057,7 @@ def test_source_image_cache_preserves_url_and_compatibility_view() -> None:
     }
 
     try:
-        assert cache_source_image_from_message("stream-1", message) == (
+        assert asyncio.run(cache_source_image_from_message("stream-1", message)) == (
             "msg-with-url",
             1,
         )
@@ -1389,6 +1393,10 @@ def test_style_negative_prompt_routing() -> None:
         def resolve_request_timeout_seconds() -> int:
             return 10
 
+        @staticmethod
+        def resolve_model_request_timeout_seconds(model: str) -> int:
+            return 10
+
     async def _run_case(supports_negative: bool) -> tuple[_Router, str]:
         router = _Router(supports_negative)
         service = DrawService(
@@ -1478,8 +1486,10 @@ def _build_context_test_plugin():
             return self._test_config
 
     plugin = object.__new__(_ContextTestPlugin)
+    plugin._closing = False
     plugin._test_ctx = types.SimpleNamespace(logger=_FakeLogger())
     plugin._test_config = types.SimpleNamespace(
+        plugin=types.SimpleNamespace(enabled=True),
         general=GeneralConfig(
             failure_reason_enabled=True,
             permission_enabled=False,

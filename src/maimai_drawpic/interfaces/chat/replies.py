@@ -1,17 +1,21 @@
 """runtime/replies.py 的插件组件。"""
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
+import asyncio
 import re
 
 from .image_reply import ReplyTextSpan
 from ...infrastructure.http import sanitize_provider_text
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
 
 
 class ReplyMixin:
     """runtime/replies.py 对应的插件行为。"""
 
     async def _send_command_reply(
-        self,
+        self: "DrawpicPlugin",
         *,
         title: str,
         body: str,
@@ -33,9 +37,9 @@ class ReplyMixin:
                 platform=platform,
             )
         image_bytes = (
-            self._image_reply_renderer.render_rich(title, body_lines)
+            await asyncio.to_thread(self._image_reply_renderer.render_rich, title, body_lines)
             if body_lines is not None
-            else self._image_reply_renderer.render(title, body)
+            else await asyncio.to_thread(self._image_reply_renderer.render, title, body)
         )
         return await self._require_stream_service().send_image_bytes_with_fallback(
             image_bytes=image_bytes,
@@ -45,7 +49,7 @@ class ReplyMixin:
             platform=platform,
         )
 
-    def _summarize_failure_reason(self, reason: str) -> str:
+    def _summarize_failure_reason(self: "DrawpicPlugin", reason: str) -> str:
         """生成适合直接发送的简短、脱敏错误原因。"""
 
         redactor = getattr(self, "_redactor", None)
@@ -63,7 +67,7 @@ class ReplyMixin:
         return normalized_reason[: max_length - 1].rstrip() + "…"
 
     async def _send_draw_failure_notice(
-        self,
+        self: "DrawpicPlugin",
         *,
         reason: str,
         stream_id: str,
@@ -77,23 +81,21 @@ class ReplyMixin:
         """不经 LLM，直接向原聊天流发送绘图失败状态。"""
 
         if not from_command and not self.config.general.failure_reason_enabled:
-            self.ctx.logger.info(
-                "绘图失败主动通知已关闭: task_id=%s stream_id=%s status=%s reason=%s",
-                task_id,
-                stream_id,
-                status,
-                self._summarize_failure_reason(reason),
-            )
+            # 已创建的任务由执行层记录失败；受理前的拒绝也要有可查的脱敏原因。
+            if task_id:
+                self.ctx.logger.debug("绘图失败主动通知已关闭: task_id=%s status=%s", task_id, status)
+            else:
+                self.ctx.logger.warning("绘图请求未受理，失败通知已关闭: reason=%s", self._summarize_failure_reason(reason))
             return False
 
-        if status == "delivery_unconfirmed":
+        if status in {"delivery_unconfirmed", "cancelled"}:
             lines = [self._summarize_failure_reason(reason)]
         else:
-            title = "绘图未通过审核" if status == "rejected" else "绘图失败"
+            title = {"rejected": "绘图未通过审核", "delivery_failed": "图片已生成，投递失败"}.get(status, "绘图失败")
             lines = [title]
         if task_id.strip():
             lines.append(f"任务 ID：{task_id.strip()}")
-        if status != "delivery_unconfirmed":
+        if status not in {"delivery_unconfirmed", "cancelled"}:
             lines.append(f"原因：{self._summarize_failure_reason(reason)}")
         try:
             return await self._require_stream_service().send_text_with_fallback(
@@ -115,7 +117,7 @@ class ReplyMixin:
             return False
 
     async def _send_invocation_failure_notice(
-        self,
+        self: "DrawpicPlugin",
         *,
         reason: str,
         kwargs: dict[str, Any],
@@ -124,7 +126,7 @@ class ReplyMixin:
         """尽力从工具运行上下文解析原聊天流并直发失败信息。"""
 
         try:
-            context = self._extract_invocation_context(kwargs=kwargs, llm_user_id=user_id)
+            context = self._extract_invocation_context(kwargs={**kwargs, "user_id": user_id})
             if not context["stream_id"]:
                 return
             await self._send_draw_failure_notice(

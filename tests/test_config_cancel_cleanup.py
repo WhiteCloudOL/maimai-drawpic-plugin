@@ -227,3 +227,325 @@ def test_following_save_waits_for_cancelled_callers_runtime_refresh(make_plugin,
             await workspace.close()
             await plugin.on_unload()
     asyncio.run(run())
+
+
+def test_periodic_cleanup_remains_owned_until_the_writer_exits(make_plugin, monkeypatch):
+    async def run():
+        lifecycle = importlib.import_module(f"{_PACKAGE}.src.maimai_drawpic.application.workspace.lifecycle")
+        plugin = make_plugin()
+        await plugin.on_load()
+        initial = plugin._workspace_cleanup_task
+        initial.cancel()
+        await asyncio.gather(initial, return_exceptions=True)
+        tasks = plugin._workspace_service.tasks
+        entered, release, finished = Event(), Event(), Event()
+        cleanup = tasks.cleanup_storage
+
+        def blocked(protected):
+            entered.set()
+            assert release.wait(5)
+            result = cleanup(protected)
+            finished.set()
+            return result
+
+        monkeypatch.setattr(tasks, "cleanup_storage", blocked)
+        monkeypatch.setattr(lifecycle, "_CLEANUP_INTERVAL_SECONDS", 0)
+        plugin._workspace_cleanup_task = asyncio.create_task(lifecycle.maintain_workspace(plugin))
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            closing = asyncio.create_task(plugin.on_unload())
+            await asyncio.sleep(0.02)
+            assert tasks.lock.locked() and not closing.done()
+            plugin._workspace_cleanup_task.cancel()
+            await asyncio.sleep(0)
+            assert tasks.lock.locked() and not closing.done()
+            release.set()
+            await asyncio.wait_for(closing, 3)
+            assert finished.is_set() and not tasks.lock.locked()
+        finally:
+            release.set()
+            if plugin._workspace_service is not None:
+                await plugin.on_unload()
+    asyncio.run(run())
+
+
+def test_host_refresh_serializes_with_settings_save_and_is_drained_on_close(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        workspace = plugin._workspace_service
+        entered, release = asyncio.Event(), asyncio.Event()
+        original = workspace.refresh
+        steps = []
+
+        async def blocked():
+            entered.set()
+            await release.wait()
+            await original()
+            steps.append("host")
+
+        monkeypatch.setattr(workspace, "refresh", blocked)
+        refresh = asyncio.create_task(plugin.on_config_update("self", {}, "isolated"))
+        try:
+            await asyncio.wait_for(entered.wait(), 3)
+            revision = workspace.store.revision
+            saving = asyncio.create_task(workspace.save_settings('{"general":{"request_retry_count":2}}', revision))
+            await asyncio.sleep(0)
+            refresh.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await refresh
+            assert workspace.lock.locked() and not saving.done()
+            assert workspace.store.revision == revision and not steps
+            release.set()
+            result = await asyncio.wait_for(saving, 5)
+            assert result["saved"] and steps == ["host"]
+            assert plugin.config.general.request_retry_count == 2 and not workspace.runtime_refresh_pending
+            entered.clear()
+            release.clear()
+            again = asyncio.create_task(plugin.on_config_update("self", {}, "isolated"))
+            await asyncio.wait_for(entered.wait(), 3)
+            closing = asyncio.create_task(plugin.on_unload())
+            await asyncio.sleep(0)
+            assert not closing.done()
+            release.set()
+            await asyncio.wait_for(asyncio.gather(again, closing), 5)
+            assert steps == ["host", "host"] and not workspace.lock.locked()
+        finally:
+            release.set()
+            if plugin._workspace_service is not None:
+                await plugin.on_unload()
+    asyncio.run(run())
+
+
+def test_log_redaction_never_enters_platform_disk_lock(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        workspace = plugin._workspace_service
+        calls = []
+        monkeypatch.setattr(workspace.store, "secrets", lambda: calls.append("disk") or [])
+        path = plugin.ctx.paths.data_dir
+        plugin._redactor.add(["OLD_EXAMPLE_VALUE"])
+        plugin._redactor.add(["NEW_EXAMPLE_VALUE"])
+        plugin.ctx.logger.warning("isolated log probe OLD_EXAMPLE_VALUE NEW_EXAMPLE_VALUE")
+        await plugin.on_unload()
+        assert not calls
+        logs = "".join(file.read_text(encoding="utf8") for file in path.rglob("*.log"))
+        assert "isolated log probe" in logs and "EXAMPLE_VALUE" not in logs
+
+    asyncio.run(run())
+
+
+
+@pytest.mark.parametrize("change", ["unload", "access", "disabled"])
+def test_late_inbound_images_do_not_repopulate_cache(make_plugin, monkeypatch, change):
+    from test_message_image_integrity import attachment, message
+
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        images = importlib.import_module(f"{_PACKAGE}.src.maimai_drawpic.interfaces.chat.message_images")
+        original = images._index_message_images
+        entered, release = Event(), Event()
+
+        def blocked(*args):
+            entered.set()
+            assert release.wait(5)
+            return original(*args)
+
+        packet = message("new", attachment("green"))
+        packet["message_info"] = {"user_info": {"user_id": "2345"}}
+        try:
+            if change == "disabled":
+                plugin.config.plugin.enabled = False
+                await plugin.handle_source_image_cache(message=packet, stream_id="room")
+            else:
+                await images.cache_source_image_from_message("room", message("old", attachment("red")))
+                monkeypatch.setattr(images, "_index_message_images", blocked)
+                pending = asyncio.create_task(plugin.handle_source_image_cache(message=packet, stream_id="room"))
+                assert await asyncio.to_thread(entered.wait, 3)
+                if change == "unload":
+                    await plugin.on_unload()
+                else:
+                    service = plugin._workspace_service
+                    result = await service.save_settings(
+                        '{"general":{"private_access_mode":"blacklist","private_access_ids":["2345"]}}',
+                        service.store.revision,
+                    )
+                    assert result["saved"]
+                release.set()
+                await asyncio.wait_for(pending, 3)
+            assert not images.find_all_cached_source_images("room", "new")
+            assert not images.find_all_cached_source_images("room", "old")
+        finally:
+            release.set()
+            if plugin._workspace_service is not None:
+                await plugin.on_unload()
+            images.clear_source_image_cache()
+
+    asyncio.run(run())
+
+
+def test_persistence_error_does_not_skip_independent_stores_or_leak_logger(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        logs = plugin._workspace_service.logs
+        saved = []
+
+        def fail():
+            raise OSError("cannot write preferences")
+
+        monkeypatch.setattr(plugin._require_session_store(), "save", fail)
+        monkeypatch.setattr(plugin._task_store, "save", lambda: saved.append("tasks"))
+        monkeypatch.setattr(plugin._usage_store, "save", lambda: saved.append("quota"))
+        try:
+            with pytest.raises(OSError, match="cannot write preferences"):
+                await plugin.on_unload()
+            assert saved == ["tasks", "quota"]
+            assert plugin._redactor not in plugin.ctx.logger.filters
+            assert logs.queue_handler not in plugin.ctx.logger.handlers
+        finally:
+            plugin.ctx.logger.removeFilter(plugin._redactor)
+
+    asyncio.run(run())
+
+
+def test_repeated_unload_cancellation_still_flushes_each_store_once(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        entered, release = Event(), Event()
+        saved = []
+
+        def block():
+            entered.set()
+            assert release.wait(5)
+            saved.append("preferences")
+
+        monkeypatch.setattr(plugin._require_session_store(), "save", block)
+        monkeypatch.setattr(plugin._task_store, "save", lambda: saved.append("tasks"))
+        monkeypatch.setattr(plugin._usage_store, "save", lambda: saved.append("quota"))
+        pending = asyncio.create_task(plugin.on_unload())
+        try:
+            assert await asyncio.to_thread(entered.wait, 3)
+            for _ in range(2):
+                pending.cancel()
+                await asyncio.sleep(0)
+                assert not pending.done()
+            duplicate = asyncio.create_task(plugin.on_unload())
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await asyncio.wait_for(pending, 3)
+            await asyncio.wait_for(duplicate, 3)
+            await plugin.on_unload()
+            assert saved == ["preferences", "tasks", "quota"]
+            assert plugin._redactor not in plugin.ctx.logger.filters
+            assert plugin._workspace_service is None
+        finally:
+            release.set()
+            plugin.ctx.logger.removeFilter(plugin._redactor)
+
+    asyncio.run(run())
+
+
+def test_shutdown_timeout_does_not_skip_another_service_or_write_early(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        original = plugin._require_draw_service()
+        await plugin._workspace_service.refresh()
+        current = plugin._require_draw_service()
+        assert current is not original
+        steps = []
+
+        async def timeout():
+            steps.append("timeout")
+            raise RuntimeError("任务结算未完成")
+
+        async def cancel():
+            steps.append("cancel")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(original, "cancel_submissions", timeout)
+            patch.setattr(current, "cancel_background_tasks", cancel)
+            patch.setattr(plugin, "_save_runtime_state", lambda: steps.append("persist"))
+            with pytest.raises(RuntimeError, match="任务结算未完成"):
+                await plugin.on_unload()
+            assert steps == ["timeout", "cancel"]
+            assert plugin._redactor in plugin.ctx.logger.filters
+            assert plugin._workspace_service is not None
+        await plugin.on_unload()
+        assert plugin._redactor not in plugin.ctx.logger.filters
+
+    asyncio.run(run())
+
+
+def test_failed_writes_are_all_reported_and_can_be_retried(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+
+        def fail_write():
+            raise PermissionError("synthetic write failure")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(plugin._task_store, "save", fail_write)
+            patch.setattr(plugin._usage_store, "save", fail_write)
+            with pytest.raises(ExceptionGroup) as failure:
+                await plugin.on_unload()
+            assert len(failure.value.exceptions) == 2
+            assert all(isinstance(item, PermissionError) for item in failure.value.exceptions)
+        original = plugin._task_store.save
+        calls = []
+
+        def retry():
+            calls.append("retried")
+            original()
+
+        monkeypatch.setattr(plugin._task_store, "save", retry)
+        await plugin.on_unload()
+        assert calls == ["retried"]
+        assert plugin._redactor not in plugin.ctx.logger.filters
+
+    asyncio.run(run())
+
+
+def test_workspace_bootstrap_keeps_providers_and_routes_on_one_revision(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin(False)
+        await plugin.on_load()
+        workspace = plugin._workspace_service
+        revision = workspace.store.revision
+        entered, release = Event(), Event()
+        read = workspace.tasks.references.snapshot
+
+        def pause_gallery():
+            entered.set()
+            assert release.wait(5)
+            return read()
+
+        monkeypatch.setattr(workspace.tasks.references, "snapshot", pause_gallery)
+        try:
+            reading = asyncio.create_task(workspace.bootstrap())
+            try:
+                assert await asyncio.to_thread(entered.wait, 3)
+                saving = asyncio.create_task(workspace.save_provider(
+                    '{"kind":"openai","name":"Example","config":{"api_key":"fixture-key","models":["example"]}}',
+                    revision,
+                ))
+                await asyncio.sleep(0)
+                assert workspace.lock.locked() and workspace._transaction is None
+            finally:
+                release.set()
+            first, saved = await asyncio.gather(reading, saving)
+            assert first["revision"] == revision and not first["config_update_pending"]
+            assert not first["providers"] and not first["models"]
+            current = await workspace.bootstrap()
+            assert current["revision"] == saved["revision"] > revision
+            assert current["providers"][0]["name"] == "Example"
+            assert current["models"][0]["name"] == "Example/example"
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())

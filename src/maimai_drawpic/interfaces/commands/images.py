@@ -1,19 +1,22 @@
 """commands/images.py 的插件组件。"""
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import asyncio
 import re
 
 from ...application.access import ChatAccessDenied
 from ...infrastructure.observability.redaction import outward_error
-from ..chat.message_images import SourceImageInput, collect_command_source_image_inputs, decode_image_base64
+from ..chat.message_images import SourceImageInput, collect_command_source_image_inputs, decode_source_images
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
 
 
 class ImageCommandMixin:
     """commands/images.py 对应的插件行为。"""
 
     async def _handle_draw_image_command(
-        self,
+        self: "DrawpicPlugin",
         *,
         rest_payload: str,
         message: Any,
@@ -39,7 +42,15 @@ class ImageCommandMixin:
 
         draw_service = self._require_draw_service()
         router = self._require_router()
-        resolved_model = draw_service.resolve_model_name(session_preference["model"])
+        try:
+            resolved_model = draw_service.resolve_model_name(session_preference["model"])
+        except ValueError as exc:
+            self.ctx.logger.warning("/绘图 图生图命令模型不可用: %s", exc)
+            await self._send_command_reply(
+                title="模型不可用", body=outward_error(self, exc),
+                stream_id=stream_id, user_id=user_id, group_id=group_id, platform=platform,
+            )
+            return False, "模型不可用", 1
         provider_name = router.get_model_provider(resolved_model)
         if not provider_name:
             await self._send_command_reply(
@@ -53,22 +64,16 @@ class ImageCommandMixin:
             return False, "模型不可用", 1
 
         # 部分平台或模型不支持图生图，提前给出清晰提示，且不创建后台任务。
-        # 火山引擎使用统一模型列表，按模型名能力标记和全局黑名单提前校验。
-        check_model = resolved_model
-        if provider_name == "volcengine":
-            try:
-                check_model = router.resolve_volcengine_model_for_task(resolved_model, "edit_image")
-            except ValueError:
-                check_model = resolved_model
+        # 由同一能力入口处理平台限制、模型标记和手动名单。
         capability = router.evaluate_model_task_capability(
-            check_model,
+            resolved_model,
             "edit_image",
         )
         if not capability.allowed:
             self.ctx.logger.warning(
                 "/绘图 图生图拒绝不支持的模型任务: model=%s provider=%s "
                 "task_type=edit_image capability_source=%s reason=%s",
-                check_model,
+                resolved_model,
                 provider_name,
                 capability.source,
                 capability.reason,
@@ -136,7 +141,7 @@ class ImageCommandMixin:
             return False, "未找到可用图片", 1
 
         try:
-            source_image_bytes_list = [decode_image_base64(image.base64_data) for image in source_image_inputs]
+            source_image_bytes_list = await decode_source_images(source_image_inputs)
             source_image_urls = [image.url for image in source_image_inputs]
             self.ctx.logger.debug(
                 "/绘图 图生图已收集源图: stream_id=%s lookup_stream_ids=%s source_image_count=%s message_id=%s",
@@ -145,11 +150,10 @@ class ImageCommandMixin:
                 len(source_image_bytes_list),
                 matched_message_id,
             )
-            start_result = await self._start_background_image_request(
+            await self._start_background_image_request(
                 from_command=True,
                 defer_prompt_review=True,
                 use_reference_features=True,
-                reference_options={"user_request": "/绘图 图生图 " + rest_payload},
                 reference_task_type="edit_image",
                 prompt=prompt,
                 stream_id=stream_id,
@@ -188,18 +192,10 @@ class ImageCommandMixin:
             )
             return False, "图生图命令执行失败", 1
 
-        self.ctx.logger.info(
-            "图生图任务已提交: task_id=%s stream_id=%s user_id=%s group_id=%s source_image_count=%s",
-            start_result.get("task_id"),
-            stream_id,
-            user_id,
-            group_id,
-            len(source_image_bytes_list),
-        )
         return True, "已开始处理图生图命令", 2
 
     async def _collect_forced_command_source_images(
-        self,
+        self: "DrawpicPlugin",
         *,
         message: Any,
         stream_id: str,
@@ -209,15 +205,8 @@ class ImageCommandMixin:
     ) -> tuple[list[SourceImageInput], list[str], str]:
         """收集强制绘图命令显式携带或引用的源图。"""
 
-        lookup_stream_id = await self._require_stream_service().resolve_live_stream_id(
-            stream_id=stream_id,
-            user_id=user_id,
-            group_id=group_id,
-            platform=platform,
-        )
         command_message = message if isinstance(message, dict) else {}
         lookup_stream_ids = self._build_image_lookup_stream_ids(
-            lookup_stream_id,
             stream_id,
             message=command_message,
         )
@@ -239,7 +228,7 @@ class ImageCommandMixin:
         return prompt[: match.start()].strip(), prompt[match.end() :].strip()
 
     async def _collect_optional_command_source_images(
-        self,
+        self: "DrawpicPlugin",
         *,
         message: Any,
         stream_id: str,
@@ -257,7 +246,7 @@ class ImageCommandMixin:
             platform=platform,
         )
         return (
-            [decode_image_base64(image.base64_data) for image in source_image_inputs],
+            await decode_source_images(source_image_inputs),
             [image.url for image in source_image_inputs],
             matched_message_id,
         )

@@ -282,3 +282,33 @@ def test_recognition_routes_task_default_and_strict_configured_names(model, expe
         route = {key: value for key, value in requests[0].items() if key in {"task_name", "model_name"}}
         assert route == expected and requests[0]["model"] == ""
     asyncio.run(run())
+
+
+def test_planner_uses_current_session_and_preserves_large_prefix_without_copy():
+    planner = module("application.references.planner")
+    history = [item("SystemMessageItem", "说明", "system"), user("画只猫", attributes='session_id="other"')]
+    assert planner.drawing_reminder_items(history, TOOLS, ["画"], session_id="here") is None
+    updated = planner.drawing_reminder_items(history, TOOLS, ["画"], session_id="other")
+    assert updated is not history and updated[0] is history[0] and updated[1] is history[1]
+    assert planner.drawing_reminder_items(history, TOOLS, [" ", "message"]) is None
+
+
+def test_live_schema_disables_own_gallery_without_mutating_search_catalog(make_plugin):
+    plugin = make_plugin(False)
+    defaults = module("interfaces.tools.schemas").DRAW_TOOL_PARAMETERS_SCHEMA
+    tools = [{"type": "function", "function": {"name": "draw", "parameters": defaults}}]
+    args = dict(items=[user("画一张风景")], tool_definitions=tools, item_schema_version=1, session_id="A")
+    for enabled in [False, True, False]:
+        refs = plugin.config.general.references
+        refs.self_reference_enabled = enabled
+        refs.allow_web_material_search = True
+        response = asyncio.run(plugin.handle_drawing_keyword_reminder(**args))
+        updated = response["modified_kwargs"]["tool_definitions"]
+        options = updated[0]["function"]["parameters"]["properties"]["reference_options"]
+        fields = options["properties"]
+        assert bool("self_reference_ids" in fields) is enabled
+        assert bool("self_reference_tags" in fields) is enabled
+        assert bool("self_reference=required" in fields["material_sources"]["description"]) is enabled
+        if not enabled:
+            assert fields["self_reference"]["enum"] == ["off"]
+        assert "self_reference_tags" in defaults["properties"]["reference_options"]["properties"]

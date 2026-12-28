@@ -3,6 +3,7 @@ from __future__ import annotations
 from .image_reply import ReplyTextSpan
 from ...application.routing import ProviderRouter
 from ...domain.styles import StylePromptResolver
+from ...domain.task_errors import public_status
 from ...infrastructure.storage.tasks import DrawTaskRecord
 from ...domain.models.openai_profiles import normalize_openai_mode
 
@@ -26,7 +27,7 @@ def build_command_usage_text() -> str:
             "可用子命令",
             "/绘图 模型",
             "查看从 1 开始编号的可用模型列表。",
-            "/绘图 模型 <平台名称/模型名称或索引>，例如 /绘图 模型 openai/gpt-image-2 或 /绘图 模型 1。",
+            "/绘图 模型 <平台名称/模型名称或索引>，例如 /绘图 模型 OpenAI_Compatible/gpt-image-2.6-flare 或 /绘图 模型 1。",
             "",
             "/绘图 状态",
             "查看当前会话首选模型、备选模型、兼容模式、额度与绘图任务。",
@@ -41,7 +42,7 @@ def build_command_usage_text() -> str:
             "强制发起后台图生图，需在同一条消息中附带或引用至少一张图片，支持多张。",
             "",
             "/绘图 风格 <风格名称> <正向提示词> [--反向 <反向提示词>]",
-            "使用全平台风格提示词模板；附带或引用图片时自动图生图，否则文生图。",
+            "指定绘图预设，填写 none 可跳过预设。附图、引用图片或选中参考图时使用图生图。",
             "",
             "/绘图 nai",
             "查看 NAI 模型、Anime/Furry/Background mode、画师标签、参数与绘图用法。",
@@ -53,20 +54,33 @@ def build_command_usage_text() -> str:
     )
 
 
+def _default_model(router: ProviderRouter) -> str:
+    configured = router.config.general.default_model.strip()
+    if configured and not router.get_model_provider(configured):
+        return configured
+    return router.resolve_default_model() if router.get_all_models() else ""
+
+
+def _model_label(router: ProviderRouter, model: str) -> str:
+    if not model:
+        return "未配置"
+    return model if router.get_model_provider(model) else f"{model}（当前不可用）"
+
+
+def _fallback_label(router: ProviderRouter, primary: str) -> str:
+    enabled = " → ".join(router.resolve_fallback_models(primary)) or "未启用"
+    reason = router.get_fallback_model_unavailable_reason(primary)
+    return f"{enabled}（{reason}）" if reason else enabled
+
+
 def build_model_text(router: ProviderRouter, session_preference: dict[str, str]) -> str:
     """构建模型列表文本。"""
 
     models = router.get_all_models()
-    current_model = session_preference["model"] or router.config.general.default_model
-    if not current_model and models:
-        current_model = router.resolve_default_model()
-    fallback_model = router.resolve_fallback_model(current_model)
-    fallback_model_text = fallback_model or "未启用"
-    fallback_unavailable_reason = router.get_fallback_model_unavailable_reason(current_model)
-    if fallback_unavailable_reason:
-        fallback_model_text = f"未启用（{fallback_unavailable_reason}）"
+    current_model = session_preference["model"] or _default_model(router)
+    fallback_model_text = _fallback_label(router, current_model)
     lines = [
-        f"当前首选模型：{current_model or '未设置'}",
+        f"当前首选模型：{_model_label(router, current_model)}",
         f"生图备选模型：{fallback_model_text}",
         "使用 /绘图 模型 <平台名称/模型名称> 或 /绘图 模型 <索引> 切换。",
         "索引以当前列表为准，增删模型或启停平台后请重新查看列表。",
@@ -87,27 +101,24 @@ def build_session_status_text(
 ) -> str:
     """构建当前会话的绘图状态文本。"""
 
-    model_name = session_preference["model"] or router.resolve_default_model()
-    provider_name = router.get_model_provider(model_name) or "unknown"
+    default_model = _default_model(router)
+    model_name = session_preference["model"] or default_model
     lock_status = "已锁定" if session_preference["model"] else "未锁定，跟随默认首选模型"
     openai_mode_text = format_openai_mode(session_preference["openai_compatibility_mode"]) or "未锁定，跟随模型配置"
-    novelai_mode_text = session_preference.get("novelai_mode") or router.config.novelai.default_mode
-    novelai_artist_tags = router.resolve_novelai_artist_tags(session_preference.get("novelai_artist_tags", ""))
+    _, novelai = router.novelai_selection(session_preference["model"])
+    novelai_mode_text = session_preference.get("novelai_mode") or novelai.default_mode
+    novelai_artist_tags = session_preference.get("novelai_artist_tags") or novelai.default_artist_tags.strip()
     task_text = _format_task(latest_task)
-    fallback_model = router.resolve_fallback_model(model_name)
-    fallback_model_text = fallback_model or "未启用"
-    fallback_unavailable_reason = router.get_fallback_model_unavailable_reason(model_name)
-    if fallback_unavailable_reason:
-        fallback_model_text = f"未启用（{fallback_unavailable_reason}）"
+    fallback_model_text = _fallback_label(router, model_name)
     return "\n".join(
         [
-            f"当前首选模型：{provider_name}：{model_name}",
+            f"当前首选模型：{_model_label(router, model_name)}",
             f"会话首选模型状态：{lock_status}",
             f"生图备选模型：{fallback_model_text}",
             f"OpenAI 兼容模式：{openai_mode_text}（仅对 OpenAI 提供商生效）",
             f"NovelAI 模式：{novelai_mode_text}（仅对 NAI 提供商生效）",
             f"NovelAI 画师标签：{novelai_artist_tags or '未配置'}（仅对 NAI 提供商生效）",
-            f"默认首选模型：{router.resolve_default_model()}",
+            f"默认首选模型：{_model_label(router, default_model)}",
             f"当前绘图任务：{task_text}",
             f"用户次数：{quota_text}",
         ]
@@ -155,19 +166,13 @@ def build_style_reply_lines(
 def build_novelai_text(router: ProviderRouter, session_preference: dict[str, str]) -> str:
     """构建 NovelAI 子命令状态与用法。"""
 
-    selected_model = session_preference["model"]
-    model = (
-        selected_model
-        if router.get_model_provider(selected_model) == "novelai"
-        else (router.get_novelai_models()[0] if router.get_novelai_models() else "未配置")
-    )
-    mode = session_preference.get("novelai_mode") or router.config.novelai.default_mode
+    model, config = router.novelai_selection(session_preference["model"])
+    mode = session_preference.get("novelai_mode") or config.default_mode
     session_artist_tags = session_preference.get("novelai_artist_tags", "")
-    artist_tags = router.resolve_novelai_artist_tags(session_artist_tags)
-    config = router.config.novelai
+    artist_tags = session_artist_tags or config.default_artist_tags.strip()
     return "\n".join(
         [
-            f"当前 NAI 模型：{model}",
+            f"当前 NAI 模型：{model or '未配置'}",
             f"当前 NAI mode：{mode}",
             f"当前 NAI 画师标签：{artist_tags or '未配置'}（{'会话设置' if session_artist_tags else '插件默认配置'}）",
             f"采样参数：sampler={config.sampler}，steps={config.steps}，scale={config.scale}，seed={config.seed}",
@@ -202,7 +207,6 @@ def build_compatible_mode_text(current_mode: str) -> str:
             "chat_completions：Chat Completion 绘图兼容（New API），支持文生图与图生图",
             "",
             "不设置会话兼容模式时，会跟随当前模型所属实例的默认兼容模式。",
-            "旧 novelai_images_api 配置值兼容读取为 rinkoai，不再单独提供该模式。",
             "使用 /绘图 兼容模式 跟随 可清空会话设置。",
             "示例：/绘图 兼容模式 images_api",
         ]
@@ -224,6 +228,15 @@ def _format_task(record: DrawTaskRecord | None) -> str:
         "completed": "已完成",
         "failed": "失败",
         "rejected": "审核拦截",
+        "cancelled": "已取消",
+        "unconfirmed": "生成状态未确认",
     }
-    status_text = "已生成，送达未确认" if record.status == "completed" and record.delivery_unconfirmed else status_map.get(record.status, record.status)
+    status = public_status(record.status, record.error)
+    status_text = status_map.get(status, status)
+    if record.delivery == "unconfirmed" and status != "unconfirmed":
+        status_text = "已取消等待，送达未确认" if status == "cancelled" else "已生成，送达未确认"
+    elif record.delivery == "partial":
+        status_text = f"已生成，仅发送 {record.sent_count}/{record.expected_delivery_count} 张"
+    elif record.error and record.error["code"] == "DELIVERY_FAILED":
+        status_text = "已生成，投递失败"
     return f"{status_text}，task_id={record.task_id}，模型={record.model}，更新时间={record.updated_at:%m-%d %H:%M}"

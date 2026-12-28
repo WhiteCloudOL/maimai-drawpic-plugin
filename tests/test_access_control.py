@@ -8,6 +8,7 @@ from maibot_sdk.components import collect_components
 from test_workspace import image_bytes, make_plugin as make_plugin
 from unittest.mock import AsyncMock, Mock
 import asyncio
+import base64
 import json
 import pytest
 
@@ -418,3 +419,112 @@ def test_late_chat_denial_is_not_reported_as_failure_or_quota_exhaustion(make_pl
         finally:
             await plugin.on_unload()
     asyncio.run(run())
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("disable_api", [True, False])
+async def test_committed_settings_never_start_generation_before_refresh(make_plugin, monkeypatch, disable_api):
+    plugin = make_plugin()
+    await plugin.on_load()
+    try:
+        workspace = plugin._workspace()
+        service = plugin._require_draw_service()
+        fake = AsyncMock(return_value=[image_bytes()])
+        monkeypatch.setattr(service, "_run_image_request_attempt", fake)
+        request = {"prompt": "waiting", "request_id": "refresh-already-accepted"}
+        receipt = await plugin.workspace_submit(json.dumps(request))
+        await asyncio.gather(*service.background_tasks)
+        assert fake.await_count == 1
+        snapshot = await plugin.workspace_bootstrap()
+        change = {"general": {"integration_api_enabled": not disable_api, "prompt_review_enabled": True}}
+        with monkeypatch.context() as scoped:
+            scoped.setattr(workspace, "apply_settings", AsyncMock(side_effect=OSError("fixture refresh failure")))
+            saved = await plugin.workspace_settings_save(json.dumps(change), snapshot["revision"])
+        assert saved["saved"] and saved["runtime_refresh_pending"]
+        assert (await plugin.workspace_submit(json.dumps(request))) == {**receipt, "reused": True}
+        assert "尚未生效" in (await plugin.workspace_submit('{"prompt":"new"}'))["__workspace_error__"]
+        with pytest.raises(ValueError, match="尚未生效"):
+            await plugin._start_background_image_request(prompt="new", stream_id="actual-stream")
+        submitted = await plugin.drawpic_submit(prompt="fixture")
+        assert submitted["accepted"] is False and submitted["task_id"] is None
+        if disable_api:
+            assert submitted["error"]["code"] == "PERMISSION_DENIED"
+            assert (await plugin.drawpic_models())["error"]["code"] == "PERMISSION_DENIED"
+            assert (await plugin.drawpic_reference_settings())["error"]["code"] == "PERMISSION_DENIED"
+        else:
+            assert submitted["error"]["code"] == "CONFIG_REFRESH_PENDING"
+            assert submitted["error"]["retry_submit"]
+            assert (await plugin.drawpic_task(receipt["task_id"]))["status"] == "completed"
+        assert fake.await_count == 1 and plugin._task_store.get_task_count() == 1
+        recovered = await plugin.workspace_settings_save('{"general":{"prompt_review_enabled":false}}', saved["revision"])
+        assert recovered["saved"] and not workspace.runtime_refresh_pending
+        service = plugin._require_draw_service()
+        monkeypatch.setattr(service, "_run_image_request_attempt", fake)
+        assert (await plugin.workspace_submit('{"prompt":"next"}'))["task_id"]
+        await asyncio.gather(*service.background_tasks)
+        assert fake.await_count == 2
+    finally:
+        await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["preset", "gallery", "settings"])
+async def test_queued_integration_change_rechecks_switch_after_wait(make_plugin, monkeypatch, target):
+    plugin = make_plugin()
+    await plugin.on_load()
+    workspace = plugin._workspace()
+    entered = asyncio.Event()
+    original = workspace._run_transaction
+
+    async def entering(*args, **kwargs):
+        entered.set()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(workspace, "_run_transaction", entering)
+    revision = workspace.store.revision
+    pending = None
+    try:
+        async with workspace.lock:
+            if target == "preset":
+                action = plugin.drawpic_presets("save", preset={"name": "queued"})
+            elif target == "gallery":
+                action = plugin.drawpic_reference_update("save", 0, {"name": "queued"},
+                                                         base64.b64encode(image_bytes()).decode("ascii"))
+            else:
+                action = plugin.drawpic_reference_settings_set({"self_reference_enabled": True}, revision)
+            pending = asyncio.create_task(action)
+            await asyncio.wait_for(entered.wait(), 3)
+            plugin.config.general.integration_api_enabled = False
+        assert (await pending)["error"]["code"] == "PERMISSION_DENIED"
+        assert workspace.store.revision == revision
+        assert not workspace.tasks.references.snapshot()["assets"]
+    finally:
+        if pending is not None:
+            await asyncio.gather(pending, return_exceptions=True)
+        await plugin.on_unload()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", ["integration", "group"])
+async def test_preference_wait_rechecks_live_access(make_plugin, monkeypatch, revoke):
+    plugin = make_plugin()
+    await plugin.on_load()
+    try:
+        store = plugin._require_session_store()
+        writer = Mock(side_effect=AssertionError("revoked change reached persistence"))
+        monkeypatch.setattr(store, "set_preference", writer)
+
+        async def lookup(stream_id):
+            if revoke == "integration":
+                plugin.config.general.integration_api_enabled = False
+            else:
+                plugin.config.general.group_access_ids = ["123456"]
+            return {"stream_id": stream_id, "group_id": "123456", "user_id": "654321", "platform": "qq"}
+
+        monkeypatch.setattr(plugin._require_stream_service(), "existing_stream_context", lookup)
+        response = await plugin.drawpic_preferences_set("actual-stream", {"novelai_mode": "anime"})
+        assert response["error"]["code"] == "PERMISSION_DENIED"
+        writer.assert_not_called()
+    finally:
+        await plugin.on_unload()

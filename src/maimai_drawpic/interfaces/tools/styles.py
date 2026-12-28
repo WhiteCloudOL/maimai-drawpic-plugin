@@ -1,19 +1,23 @@
 """tools/styles.py 的插件组件。"""
 
 from maibot_sdk import Tool
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from ...application.access import ChatAccessDenied
 from ...domain.configuration.tool_prompts import effective_prompt
 from ..chat.access import chat_access_endpoint
+from ..chat.context import message_sender_id
 from ..chat.message_images import (
     SourceImageInput,
     collect_command_source_image_inputs,
-    decode_image_base64,
+    decode_source_images,
     find_source_image_inputs,
 )
 from ...infrastructure.observability.redaction import outward_error
 from .schemas import DRAW_STYLES_TOOL_PARAMETERS_SCHEMA, STYLED_DRAW_TOOL_PARAMETERS_SCHEMA
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
 
 
 class StyleToolMixin:
@@ -25,7 +29,7 @@ class StyleToolMixin:
         parameters=DRAW_STYLES_TOOL_PARAMETERS_SCHEMA,
     )
     @chat_access_endpoint
-    async def handle_draw_styles(self, **kwargs: Any) -> dict[str, Any]:
+    async def handle_draw_styles(self: "DrawpicPlugin", **kwargs: Any) -> dict[str, Any]:
         """向模型提供配置热重载后的最新风格名称与描述。"""
 
         del kwargs
@@ -63,7 +67,7 @@ class StyleToolMixin:
     )
     @chat_access_endpoint
     async def handle_styled_draw(
-        self,
+        self: "DrawpicPlugin",
         prompt: str = "",
         style: str = "",
         negative_prompt: str = "",
@@ -76,7 +80,7 @@ class StyleToolMixin:
 
         runtime_context: dict[str, str] = {}
         try:
-            context = self._extract_invocation_context(kwargs=kwargs, llm_user_id=user_id)
+            context = self._extract_invocation_context(kwargs={**kwargs, "user_id": user_id})
             live_context = await self._require_stream_service().resolve_live_stream_context(
                 stream_id=context["stream_id"],
                 user_id=context["user_id"],
@@ -118,13 +122,14 @@ class StyleToolMixin:
 
             if not prompt.strip() and not source_image_inputs:
                 raise ValueError("文生图提示词不能为空")
-            source_image_bytes_list = [decode_image_base64(image.base64_data) for image in source_image_inputs]
+            source_image_bytes_list = await decode_source_images(source_image_inputs)
             source_image_urls = [image.url for image in source_image_inputs]
             return await self._start_background_image_request(
                 defer_prompt_review=True,
                 prompt=prompt,
                 drawing_style=style,
                 use_reference_features=True,
+                message_sender=message_sender_id(current_message),
                 reference_options=self._drawing_reference_options(kwargs, kwargs.get("reference_options"), prompt=prompt),
                 request_negative_prompt=negative_prompt,
                 stream_id=runtime_context["stream_id"],

@@ -1,11 +1,13 @@
 """commands/novelai.py 的插件组件。"""
 
-from typing import Any
-import asyncio
+from typing import Any, TYPE_CHECKING
 
 from ...application.access import ChatAccessDenied
 from ...infrastructure.observability.redaction import outward_error
 from ..chat.texts import build_novelai_text
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
 
 
 class NovelAICommandMixin:
@@ -28,7 +30,7 @@ class NovelAICommandMixin:
         return aliases.get(mode.strip().casefold(), "")
 
     async def _handle_novelai_command(
-        self,
+        self: "DrawpicPlugin",
         *,
         rest_payload: str,
         message: Any,
@@ -88,15 +90,16 @@ class NovelAICommandMixin:
                     platform=platform,
                 )
                 return False, "NovelAI mode 无效", 1
-            next_preference = await asyncio.to_thread(
-                self._set_session_preference,
+            next_preference = await self._save_command_preference(
                 stream_id,
                 user_id,
                 group_id,
                 platform,
                 novelai_mode=novelai_mode,
             )
-            effective_mode = next_preference["novelai_mode"] or self.config.novelai.default_mode
+            if next_preference is None:
+                return False, "会话设置保存失败", 1
+            effective_mode = next_preference["novelai_mode"] or router.novelai_selection(next_preference["model"])[1].default_mode
             await self._send_command_reply(
                 title="NovelAI mode 已切换",
                 body=f"当前会话 NAI mode：{effective_mode}",
@@ -131,15 +134,19 @@ class NovelAICommandMixin:
                 return False, "权限不足", 1
             clear_aliases = {"默认", "跟随", "清空", "default", "unset", "clear"}
             session_artist_tags = "" if artist_tags.casefold() in clear_aliases else artist_tags
-            next_preference = await asyncio.to_thread(
-                self._set_session_preference,
+            next_preference = await self._save_command_preference(
                 stream_id,
                 user_id,
                 group_id,
                 platform,
                 novelai_artist_tags=session_artist_tags,
             )
-            effective_artist_tags = router.resolve_novelai_artist_tags(next_preference["novelai_artist_tags"])
+            if next_preference is None:
+                return False, "会话设置保存失败", 1
+            effective_artist_tags = (
+                next_preference["novelai_artist_tags"]
+                or router.novelai_selection(next_preference["model"])[1].default_artist_tags.strip()
+            )
             await self._send_command_reply(
                 title="NovelAI 画师标签已设置",
                 body=(
@@ -191,8 +198,7 @@ class NovelAICommandMixin:
                 implied_mode = "furry"
             elif upstream_model == "nai-diffusion-3":
                 implied_mode = "anime"
-            await asyncio.to_thread(
-                self._set_session_preference,
+            next_preference = await self._save_command_preference(
                 stream_id,
                 user_id,
                 group_id,
@@ -200,9 +206,11 @@ class NovelAICommandMixin:
                 model=model_name,
                 novelai_mode=implied_mode,
             )
+            if next_preference is None:
+                return False, "会话设置保存失败", 1
             await self._send_command_reply(
                 title="NovelAI 模型已设置",
-                body=f"当前会话首选绘图模型：novelai：{model_name}",
+                body=f"当前会话首选绘图模型：{model_name}",
                 stream_id=stream_id,
                 user_id=user_id,
                 group_id=group_id,
@@ -226,13 +234,10 @@ class NovelAICommandMixin:
                 prompt_payload = remaining
 
         positive_prompt, negative_prompt = self._split_negative_prompt(prompt_payload)
-        selected_model = session_preference["model"]
-        model = (
-            selected_model
-            if router.get_model_provider(selected_model) == "novelai"
-            else router.get_default_novelai_model()
-        )
         try:
+            model, _ = router.novelai_selection(session_preference["model"])
+            if not model:
+                raise ValueError("NovelAI 平台未启用或没有配置可用模型")
             source_images: list[bytes] = []
             source_image_urls: list[str] = []
             matched_message_id = ""
@@ -257,7 +262,6 @@ class NovelAICommandMixin:
                 from_command=True,
                 defer_prompt_review=True,
                 use_reference_features=forced_task_type != "draw",
-                reference_options={"user_request": "/绘图 nai " + rest_payload},
                 reference_task_type="" if forced_task_type == "auto" else forced_task_type,
                 prompt=positive_prompt,
                 request_negative_prompt=negative_prompt,

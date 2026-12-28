@@ -154,3 +154,87 @@ def test_chat_candidates_skip_wrong_session_duplicates_and_corrupt_segments():
     ctx = SimpleNamespace(call_capability=AsyncMock(return_value=messages))
     result = asyncio.run(chat.read_chat_materials(ctx, "test", message_limit=10))
     assert len(result) == 1 and result[0].raw == image_bytes() and result[0].description == "最新描述"
+
+
+@pytest.mark.parametrize("same_image", [True, False])
+def test_explicit_subject_is_not_silently_discarded_when_history_uses_the_only_slot(monkeypatch, same_image):
+    async def run():
+        service = module("application.references.service")
+        config = module("domain.configuration.models").DrawpicConfig()
+        config.general.references.allow_chat_material_search = True
+        config.general.references.allow_web_material_search = True
+        assert not config.general.references.allow_material_multi_reference
+        previous = service.ReferenceImage(image_bytes(), "chat")
+        monkeypatch.setattr(service, "read_chat_materials", AsyncMock(return_value=[previous]))
+        web = AsyncMock()
+        generate = AsyncMock(side_effect=[
+            {"success": True, "response": '{"chat_followup": true, "needs": []}'},
+            {"success": True, "response": json.dumps({"matches": same_image})},
+        ])
+        ctx = SimpleNamespace(llm=SimpleNamespace(generate=generate), web=SimpleNamespace(search=web),
+                              logger=logging.getLogger("pipeline"))
+        streams = SimpleNamespace(existing_stream_context=AsyncMock(return_value={"stream_id": "here"}))
+        request = await service.freeze_reference_request(
+            ctx=ctx, config=config, get_config=lambda: config, store=None, streams=streams,
+            prompt="悉尼歌剧院", style="none", negative="", stream_id="here", images=[], urls=[],
+            options=service.ChatReferenceOptions(web_reference_subject="悉尼歌剧院", user_request="在上一张加上悉尼歌剧院",
+                                                 material_sources=["chat", "web"]),
+        )
+        if same_image:
+            result = await request.prepare("test")
+            assert result.images == [previous.raw]
+        else:
+            with pytest.raises(service.TaskRequestError, match="多图参考") as failure:
+                await request.prepare("test")
+            assert failure.value.code == "MATERIAL_LIMIT"
+        web.assert_not_awaited()
+        assert generate.await_count == 2
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("kind", ["PNG", "JPEG"])
+def test_visual_preview_strips_metadata_and_keeps_original(kind):
+    from PIL.PngImagePlugin import PngInfo
+
+    rec = module("application.references.recognition")
+    raw = BytesIO()
+    original = Image.new("RGB", (120, 60), "blue")
+    if kind == "PNG":
+        meta = PngInfo()
+        meta.add_text("Author", "metadata-not-part-of-the-image")
+        original.save(raw, "PNG", pnginfo=meta)
+    else:
+        exif = Image.Exif()
+        exif[315] = "metadata-not-part-of-the-image"
+        exif[274] = 6
+        original.save(raw, "JPEG", exif=exif)
+    part = rec._visual_input(raw.getvalue())
+    visual = base64.b64decode(part["image_base64"])
+    assert b"metadata-not-part-of-the-image" in raw.getvalue()
+    assert b"metadata-not-part-of-the-image" not in visual
+    with Image.open(BytesIO(visual)) as decoded:
+        assert decoded.size == ((60, 120) if kind == "JPEG" else (120, 60))
+        assert not decoded.getexif()
+
+
+@pytest.mark.parametrize("text,mention,subject,query,expected", [
+    ("Draw a party", "art", "art", "art references", None),
+    ("画个Ａ３００", "A30", "A30", "A30 图鉴", None),
+    ("画甘雨", "甘雨", "刻晴", "甘雨 图鉴", "甘雨"),
+    ("画 DeepSeek 娘", "DeepSeek娘", "DeepSeek 娘", "DeepSeek 娘 官方", "DeepSeek 娘"),
+    ("draw a Big Ben poster", "Big Ben", "Big Ben", "Big Ben photo", "Big Ben"),
+])
+def test_materials_need_original_full_terms(text, mention, subject, query, expected):
+    rec = module("application.references.recognition")
+    answer = {"chat_followup": False, "needs": [
+        {"mention": mention, "subject": subject, "query": query, "role": "object", "web_search": True}
+    ]}
+    ctx = SimpleNamespace(llm=SimpleNamespace(generate=AsyncMock(return_value={
+        "success": True, "response": json.dumps(answer),
+    })))
+    if expected is None:
+        with pytest.raises(rec.TaskRequestError, match="原始请求"):
+            asyncio.run(rec.ReferenceRecognizer(ctx).needs(text))
+    else:
+        assert asyncio.run(rec.ReferenceRecognizer(ctx).needs(text)).needs[0].subject == expected

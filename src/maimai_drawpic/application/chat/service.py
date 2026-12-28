@@ -1,320 +1,105 @@
-from typing import Any
+"""只从 SDK 提供的当前会话中解析绘图目标。"""
+
+from typing import Any, Dict, Optional
 
 from ...domain.platform_identity import is_qq_identifier, is_qq_platform
 from .delivery import ImageDeliveryMixin
 
 
 class ChatStreamService(ImageDeliveryMixin):
-    """协调平台路由与绘图任务所需的独立职责。"""
+    """为权限检查、取图和投递解析同一个宿主会话。"""
 
     def __init__(self, ctx: Any):
         self.ctx = ctx
 
     @staticmethod
-    def _unwrap_stream_result(stream: Any) -> Any:
-        """解包聊天流查询结果，兼容 SDK 的 success/result/stream 包装。"""
-
-        current = stream
-        for _ in range(4):
-            if not isinstance(current, dict):
-                return current
-            if "stream" in current:
-                current = current["stream"]
-                continue
-            if "result" in current:
-                current = current["result"]
-                continue
-            return current
-        return current
-
-    @staticmethod
     def _unwrap_stream_list_result(streams: Any) -> Any:
-        """解包聊天流列表查询结果，兼容 SDK 的 success/result/streams 包装。"""
-
+        """解包 SDK 的 success/result/streams，失败响应中的残留数据不可用。"""
         current = streams
         for _ in range(4):
             if not isinstance(current, dict):
                 return current
-            if "streams" in current:
-                current = current["streams"]
-                continue
-            if "result" in current:
-                current = current["result"]
-                continue
-            return current
-        return current
-
-    @classmethod
-    def _extract_session_id_from_stream(cls, stream: Any) -> str:
-        """从聊天流对象或字典中提取 session_id。"""
-
-        stream = cls._unwrap_stream_result(stream)
-        if isinstance(stream, dict):
-            return str(stream.get("session_id") or stream.get("stream_id") or "").strip()
-        return str(getattr(stream, "session_id", "") or getattr(stream, "stream_id", "") or "").strip()
-
-    @classmethod
-    def _extract_user_id_from_stream(cls, stream: Any) -> str:
-        """从聊天流对象或字典中提取 user_id。"""
-
-        stream = cls._unwrap_stream_result(stream)
-        if isinstance(stream, dict):
-            user_info = stream.get("user_info")
-            if isinstance(user_info, dict):
-                return str(user_info.get("user_id") or "").strip()
-            return str(stream.get("user_id") or "").strip()
-
-        user_info = getattr(stream, "user_info", None)
-        if user_info is not None:
-            return str(getattr(user_info, "user_id", "") or "").strip()
-        return str(getattr(stream, "user_id", "") or "").strip()
-
-    @classmethod
-    def _extract_group_id_from_stream(cls, stream: Any) -> str:
-        """从聊天流对象或字典中提取 group_id。"""
-
-        stream = cls._unwrap_stream_result(stream)
-        if isinstance(stream, dict):
-            group_info = stream.get("group_info")
-            if isinstance(group_info, dict):
-                return str(group_info.get("group_id") or "").strip()
-            return str(stream.get("group_id") or "").strip()
-
-        group_info = getattr(stream, "group_info", None)
-        if group_info is not None:
-            return str(getattr(group_info, "group_id", "") or "").strip()
-        return str(getattr(stream, "group_id", "") or "").strip()
+            if current.get("success", True) is not True:
+                return None
+            current = current.get("streams", current.get("result"))
+        return current if isinstance(current, list) else None
 
     @staticmethod
-    def _is_qq_platform(platform: str) -> bool:
-        """判断当前平台是否使用 QQ 身份规则。"""
+    def _is_usable_private_target_id(target_id: str, platform: str) -> bool:
+        """只有明确的用户 ID 才可用于匹配已存在的私聊。"""
+        return bool(target_id.strip()) and (not is_qq_platform(platform) or is_qq_identifier(target_id))
 
-        return is_qq_platform(platform)
-
-    @classmethod
-    def _is_usable_private_target_id(cls, target_id: str, platform: str) -> bool:
-        """判断目标值是否适合作为私聊平台 ID。"""
-
-        normalized_target_id = target_id.strip()
-        if not normalized_target_id:
-            return False
-        if cls._is_qq_platform(platform):
-            return is_qq_identifier(normalized_target_id)
-        return True
-
-    @classmethod
-    def _extract_context_from_stream(cls, stream: Any) -> dict[str, str]:
-        """从 SDK 聊天流结果提取插件需要的聊天上下文。"""
-
-        unwrapped_stream = cls._unwrap_stream_result(stream)
-        session_id = cls._extract_session_id_from_stream(unwrapped_stream)
-        if not session_id:
+    @staticmethod
+    def _extract_context_from_stream(stream: Any) -> Dict[str, str]:
+        """提取 MaiBot 1.5 序列化的真实聊天流，拒绝矛盾的群聊标记。"""
+        if not isinstance(stream, dict) or stream.get("success", True) is not True:
             return {}
-        if isinstance(unwrapped_stream, dict):
-            platform = str(unwrapped_stream.get("platform") or "").strip()
-        else:
-            platform = str(getattr(unwrapped_stream, "platform", "") or "").strip()
+        session_id = str(stream.get("session_id") or stream.get("stream_id") or "").strip()
+        if not session_id or str(stream.get("stream_id") or session_id).strip() != session_id:
+            return {}
+        group_id = str(stream.get("group_id") or "").strip()
+        if "is_group_session" in stream and stream["is_group_session"] is not bool(group_id):
+            return {}
+        if stream.get("chat_type") and stream["chat_type"] != ("group" if group_id else "private"):
+            return {}
         return {
             "stream_id": session_id,
-            "user_id": cls._extract_user_id_from_stream(unwrapped_stream),
-            "group_id": cls._extract_group_id_from_stream(unwrapped_stream),
-            "platform": platform,
+            "user_id": str(stream.get("user_id") or "").strip(),
+            "group_id": group_id,
+            "platform": str(stream.get("platform") or "").strip(),
         }
-
-    async def _resolve_target_context_with_sdk(
-        self,
-        *,
-        platform: str,
-        target_id: str,
-        chat_type: str,
-    ) -> dict[str, str]:
-        """通过 SDK 聊天流能力按平台目标解析真实聊天流。"""
-
-        try:
-            if chat_type == "group":
-                stream = await self.ctx.chat.get_stream_by_group_id(
-                    group_id=target_id,
-                    platform=platform,
-                )
-            else:
-                stream = await self.ctx.chat.get_stream_by_user_id(
-                    user_id=target_id,
-                    platform=platform,
-                )
-        except Exception as exc:
-            self.ctx.logger.warning(
-                "通过 SDK 解析聊天流失败: platform=%s target_id=%s chat_type=%s error=%s",
-                platform,
-                target_id,
-                chat_type,
-                exc,
-            )
-            return {}
-
-        return self._extract_context_from_stream(stream)
-
-    async def _open_target_context_with_sdk(
-        self,
-        *,
-        platform: str,
-        target_id: str,
-        chat_type: str,
-    ) -> dict[str, str]:
-        """通过 SDK 打开目标聊天流，交给宿主解析真实 session_id。"""
-
-        open_session = getattr(self.ctx.chat, "open_session", None)
-        if open_session is None:
-            return {}
-
-        try:
-            if chat_type == "group":
-                stream = await open_session(
-                    platform=platform,
-                    chat_type="group",
-                    group_id=target_id,
-                )
-            else:
-                stream = await open_session(
-                    platform=platform,
-                    chat_type="private",
-                    user_id=target_id,
-                )
-        except Exception as exc:
-            self.ctx.logger.warning(
-                "通过 SDK 打开聊天流失败: platform=%s target_id=%s chat_type=%s error=%s",
-                platform,
-                target_id,
-                chat_type,
-                exc,
-            )
-            return {}
-
-        return self._extract_context_from_stream(stream)
 
     async def _scan_streams_for_context(
         self,
         *,
-        session_id: str = "",
+        session_id: str,
         user_id: str,
         group_id: str,
         platform: str,
-    ) -> dict[str, str]:
-        """通过聊天流列表兜底扫描真实聊天流上下文。"""
-
-        stream_candidates: Any
+    ) -> Dict[str, str]:
+        """会话 ID 优先且唯一。只有缺少 ID 时才按明确的目标匹配现有会话。"""
+        if not session_id and not group_id and not self._is_usable_private_target_id(user_id, platform):
+            return {}
         try:
             if session_id:
-                stream_candidates = await self.ctx.chat.get_all_streams(platform=platform)
+                streams = await self.ctx.chat.get_all_streams(platform=platform)
             elif group_id:
-                stream_candidates = await self.ctx.chat.get_group_streams(platform=platform)
-            elif user_id:
-                stream_candidates = await self.ctx.chat.get_private_streams(platform=platform)
+                streams = await self.ctx.chat.get_group_streams(platform=platform)
             else:
-                stream_candidates = await self.ctx.chat.get_all_streams(platform=platform)
+                streams = await self.ctx.chat.get_private_streams(platform=platform)
         except Exception as exc:
-            self.ctx.logger.warning("扫描聊天流列表失败: %s", exc)
+            self.ctx.logger.warning("查询宿主会话失败: platform=%s error_type=%s", platform, type(exc).__name__)
+            return {}
+        candidates = self._unwrap_stream_list_result(streams)
+        if not isinstance(candidates, list):
+            self.ctx.logger.warning("宿主未返回有效会话列表: platform=%s", platform)
             return {}
 
-        stream_candidates = self._unwrap_stream_list_result(stream_candidates)
-        if not isinstance(stream_candidates, list):
-            self.ctx.logger.warning("聊天流列表返回格式不正确: %s", type(stream_candidates).__name__)
-            return {}
-
-        for stream in stream_candidates:
+        matched: Optional[Dict[str, str]] = None
+        for stream in candidates:
             context = self._extract_context_from_stream(stream)
-            candidate_session_id = context.get("stream_id", "")
-            candidate_user_id = context.get("user_id", "")
-            candidate_group_id = context.get("group_id", "")
-            if session_id and candidate_session_id == session_id:
-                return context
-            if group_id and candidate_group_id == group_id and candidate_session_id:
-                return context
-            if user_id and candidate_user_id == user_id and candidate_session_id:
-                return context
+            if not context or platform != "all_platforms" and context["platform"] != platform:
+                continue
+            if session_id and context["stream_id"] != session_id:
+                continue
+            if group_id and context["group_id"] != group_id:
+                continue
+            if not session_id and not group_id and context["group_id"]:
+                continue
+            if not context["group_id"] and user_id and context["user_id"] != user_id:
+                continue
+            if matched is not None:
+                self.ctx.logger.warning("匹配到多个宿主会话，无法确认投递账号: platform=%s", platform)
+                return {}
+            matched = context
 
-        self.ctx.logger.debug(
-            "扫描聊天流列表后仍未匹配到活跃聊天流: session_id=%s user_id=%s group_id=%s platform=%s",
-            session_id,
-            user_id,
-            group_id,
-            platform,
-        )
-        return {}
-
-    async def _scan_streams_for_session_id(
-        self,
-        *,
-        session_id: str = "",
-        user_id: str,
-        group_id: str,
-        platform: str,
-    ) -> str:
-        """通过聊天流列表兜底扫描 session_id。"""
-
-        context = await self._scan_streams_for_context(
-            session_id=session_id,
-            user_id=user_id,
-            group_id=group_id,
-            platform=platform,
-        )
-        if context:
-            return str(context.get("stream_id") or "").strip()
-        return ""
-
-    @staticmethod
-    def _merge_context(
-        context: dict[str, str],
-        *,
-        user_id: str,
-        group_id: str,
-        platform: str,
-    ) -> dict[str, str]:
-        """补齐解析结果中的上下文字段。"""
-
-        if not context:
+        if matched is None:
+            self.ctx.logger.debug("未匹配到活跃会话: platform=%s has_session_id=%s", platform, bool(session_id))
             return {}
-        return {
-            "stream_id": str(context.get("stream_id") or "").strip(),
-            "user_id": str(context.get("user_id") or "").strip() or user_id,
-            "group_id": str(context.get("group_id") or "").strip() or group_id,
-            "platform": str(context.get("platform") or "").strip() or platform,
-        }
-
-    async def _resolve_context_by_target(
-        self,
-        *,
-        platform: str,
-        target_id: str,
-        chat_type: str,
-        user_id: str,
-        group_id: str,
-    ) -> dict[str, str]:
-        """按平台目标解析真实聊天流上下文。"""
-
-        context = await self._resolve_target_context_with_sdk(
-            platform=platform,
-            target_id=target_id,
-            chat_type=chat_type,
-        )
-        if context:
-            return self._merge_context(context, user_id=user_id, group_id=group_id, platform=platform)
-
-        scanned_context = await self._scan_streams_for_context(
-            user_id=target_id if chat_type == "private" else "",
-            group_id=target_id if chat_type == "group" else "",
-            platform=platform,
-        )
-        if scanned_context:
-            return self._merge_context(scanned_context, user_id=user_id, group_id=group_id, platform=platform)
-
-        context = await self._open_target_context_with_sdk(
-            platform=platform,
-            target_id=target_id,
-            chat_type=chat_type,
-        )
-        if context:
-            return self._merge_context(context, user_id=user_id, group_id=group_id, platform=platform)
-        return {}
+        # 群聊流中的 user_id 可能来自上次发言，不能用作本次绘图的发起人。
+        if matched["group_id"]:
+            matched["user_id"] = user_id
+        return matched
 
     async def resolve_live_stream_context(
         self,
@@ -322,75 +107,18 @@ class ChatStreamService(ImageDeliveryMixin):
         user_id: str = "",
         group_id: str = "",
         platform: str = "qq",
-    ) -> dict[str, str]:
-        """尽量把当前上下文解析为可发送消息的真实聊天流上下文。"""
-
-        normalized_stream_id = stream_id.strip()
-        normalized_user_id = user_id.strip()
-        normalized_group_id = group_id.strip()
-        normalized_platform = platform.strip() or "qq"
-
-        if normalized_stream_id:
-            context = await self._scan_streams_for_context(
-                session_id=normalized_stream_id,
-                user_id="",
-                group_id="",
-                platform=normalized_platform,
-            )
-            if context:
-                return self._merge_context(
-                    context,
-                    user_id=normalized_user_id,
-                    group_id=normalized_group_id,
-                    platform=normalized_platform,
-                )
-
-        if normalized_group_id:
-            context = await self._resolve_context_by_target(
-                platform=normalized_platform,
-                target_id=normalized_group_id,
-                chat_type="group",
-                user_id="",
-                group_id=normalized_group_id,
-            )
-            if context:
-                return context
-
-        private_target_ids: list[str] = []
-        if not normalized_group_id:
-            if self._is_usable_private_target_id(normalized_user_id, normalized_platform):
-                private_target_ids.append(normalized_user_id)
-            if (
-                normalized_stream_id
-                and normalized_stream_id not in private_target_ids
-                and self._is_usable_private_target_id(normalized_stream_id, normalized_platform)
-            ):
-                private_target_ids.append(normalized_stream_id)
-
-        for private_target_id in private_target_ids:
-            context = await self._resolve_context_by_target(
-                platform=normalized_platform,
-                target_id=private_target_id,
-                chat_type="private",
-                user_id=private_target_id,
-                group_id="",
-            )
-            if context:
-                return context
-
-        if not normalized_stream_id:
-            self.ctx.logger.warning("解析活跃聊天流失败，且原始 stream_id 为空")
-            return {}
-
-        self.ctx.logger.warning(
-            "未解析到真实 session_id，已拒绝直接使用原始 stream_id 发送: %s",
-            normalized_stream_id,
+    ) -> Dict[str, str]:
+        """仅解析已存在的聊天流。不能把未匹配的 session_id 当成 OpenID。"""
+        return await self._scan_streams_for_context(
+            session_id=stream_id.strip(), user_id=user_id.strip(),
+            group_id=group_id.strip(), platform=platform.strip() or "qq",
         )
-        return {}
 
-    async def existing_stream_context(self, stream_id: str) -> dict[str, str]:
+    async def existing_stream_context(self, stream_id: str) -> Dict[str, str]:
         """按真实会话 ID 查询，不将未命中的 ID 解释为用户/群号并创建会话。"""
-        return await self._scan_streams_for_context(session_id=stream_id, user_id="", group_id="", platform="all_platforms")
+        return await self._scan_streams_for_context(
+            session_id=stream_id.strip(), user_id="", group_id="", platform="all_platforms",
+        )
 
     async def resolve_live_stream_id(
         self,
@@ -399,12 +127,8 @@ class ChatStreamService(ImageDeliveryMixin):
         group_id: str = "",
         platform: str = "qq",
     ) -> str:
-        """尽量把当前上下文中的标识解析为可发送消息的活跃 session_id。"""
-
+        """获取实际可用于发送的宿主 session_id。"""
         context = await self.resolve_live_stream_context(
-            stream_id=stream_id,
-            user_id=user_id,
-            group_id=group_id,
-            platform=platform,
+            stream_id=stream_id, user_id=user_id, group_id=group_id, platform=platform,
         )
-        return str(context.get("stream_id") or "").strip()
+        return context.get("stream_id", "")

@@ -254,3 +254,34 @@ def test_cancelled_startup_waits_for_owned_io(make_plugin, monkeypatch, stage):
             await asyncio.gather(loading, return_exceptions=True)
 
     asyncio.run(run())
+
+
+def test_rebind_publishes_router_and_renamed_preference_together(tmp_path):
+    entered, release = Event(), Event()
+
+    class Renames(dict):
+        def get(self, key, default=None):
+            entered.set()
+            assert release.wait(5)
+            return super().get(key, default)
+
+    class ReusedName:
+        def get_model_provider(self, model):
+            return "openai"
+
+        def resolve_model_name(self, model, allow_unknown_model=False):
+            return "other-account/new-image" if model == "new-image" else model
+
+    store = preferences.SessionPreferenceStore(tmp_path / "prefs.json", UnavailableRouter(), None)
+    store.set_preference("room", model="new-image")
+    replacements = Renames({"new-image": "renamed/new-image"})
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = pool.submit(store.rebind_router, ReusedName(), replacements, lambda values: values)
+        try:
+            assert entered.wait(5)
+            reading = pool.submit(store.get_preference, "room")
+            assert reading.result(timeout=1)["model"] == "new-image"
+        finally:
+            release.set()
+        pending.result(timeout=3)
+    assert store.get_preference("room")["model"] == "renamed/new-image"

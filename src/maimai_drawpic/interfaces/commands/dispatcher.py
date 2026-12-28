@@ -1,7 +1,7 @@
 """commands/dispatcher.py 的插件组件。"""
 
 from maibot_sdk import Command
-from typing import Any
+from typing import Any, TYPE_CHECKING
 import asyncio
 
 from ...application.access import ChatAccessDenied
@@ -15,6 +15,9 @@ from ..chat.texts import (
     format_openai_mode,
 )
 from ...domain.models.openai_profiles import OPENAI_COMPATIBILITY_MODES, normalize_openai_mode
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
 
 
 class CommandMixin:
@@ -68,7 +71,7 @@ class CommandMixin:
     @Command("draw_command", description="绘图命令", pattern=r"^/(?:绘图|drawpic)(?:\s+(?P<content>[\s\S]+))?$")
     @chat_access_endpoint
     async def handle_draw_command(
-        self,
+        self: "DrawpicPlugin",
         stream_id: str = "",
         **kwargs: Any,
     ) -> tuple[bool, str, int]:
@@ -129,7 +132,8 @@ class CommandMixin:
                     user_id=normalized_user_id,
                     group_id=normalized_group_id,
                     platform=normalized_platform,
-                )
+                ),
+                stream_id=normalized_stream_id,
             )
             await self._send_command_reply(
                 title="绘图状态",
@@ -137,10 +141,9 @@ class CommandMixin:
                     self._require_router(),
                     session_preference,
                     latest_task,
-                    quota_text=self._quota_status_text(
-                        normalized_user_id,
-                        normalized_group_id,
-                        normalized_stream_id,
+                    quota_text=await asyncio.to_thread(
+                        self._quota_status_text, normalized_user_id, normalized_group_id,
+                        normalized_stream_id, normalized_platform,
                     ),
                 ),
                 stream_id=normalized_stream_id,
@@ -190,14 +193,15 @@ class CommandMixin:
                 )
                 return False, "模型不存在", 1
 
-            next_preference = await asyncio.to_thread(
-                self._set_session_preference,
+            next_preference = await self._save_command_preference(
                 normalized_stream_id,
                 normalized_user_id,
                 normalized_group_id,
                 normalized_platform,
                 model=model_name,
             )
+            if next_preference is None:
+                return False, "会话设置保存失败", 1
             await self._send_command_reply(
                 title="首选模型已设置",
                 body=f"当前会话首选绘图模型：{next_preference['model']}",
@@ -246,14 +250,15 @@ class CommandMixin:
                 )
                 return False, "兼容模式无效", 1
 
-            next_preference = await asyncio.to_thread(
-                self._set_session_preference,
+            next_preference = await self._save_command_preference(
                 normalized_stream_id,
                 normalized_user_id,
                 normalized_group_id,
                 normalized_platform,
                 openai_compatibility_mode=compatibility_mode,
             )
+            if next_preference is None:
+                return False, "会话设置保存失败", 1
             mode_label = format_openai_mode(next_preference["openai_compatibility_mode"])
             await self._send_command_reply(
                 title="兼容模式已切换",
@@ -363,7 +368,7 @@ class CommandMixin:
                     )
                     return False, "文生图指令检测到源图", 1
 
-                start_result = await self._start_background_image_request(
+                await self._start_background_image_request(
                     from_command=True,
                     defer_prompt_review=True,
                     prompt=prompt,
@@ -387,13 +392,6 @@ class CommandMixin:
                 )
                 return False, "绘图命令执行失败", 1
 
-            self.ctx.logger.info(
-                "文生图任务已提交: task_id=%s stream_id=%s user_id=%s group_id=%s",
-                start_result.get("task_id"),
-                normalized_stream_id,
-                normalized_user_id,
-                normalized_group_id,
-            )
             return True, "已开始处理文生图命令", 2
 
         if normalized_command == "draw_image":

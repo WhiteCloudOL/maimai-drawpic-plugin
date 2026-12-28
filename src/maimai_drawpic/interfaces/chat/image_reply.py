@@ -1,10 +1,11 @@
 from __future__ import annotations
 
-from PIL import Image, ImageDraw, ImageFont
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
-from typing import Literal, Sequence
+from PIL import Image, ImageDraw, ImageFont
+from typing import Dict, Literal, Sequence
+import math
 
 from ...paths import ASSET_DIR
 
@@ -59,7 +60,7 @@ class PinkImageReplyRenderer:
             body_size=self.BODY_FONT_SIZE,
         )
         muted_font = self._load_font(self.MUTED_FONT_SIZE)
-        body_fonts = {
+        body_fonts: Dict[ReplyTextStyle, ImageFont.FreeTypeFont | ImageFont.ImageFont] = {
             "body": body_font,
             "muted": muted_font,
         }
@@ -242,12 +243,12 @@ class PinkImageReplyRenderer:
     @staticmethod
     def _line_height(font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> int:
         bbox = font.getbbox("麦Mai")
-        return bbox[3] - bbox[1]
+        return math.ceil(bbox[3] - bbox[1])
 
     @classmethod
     def _text_width(cls, text: str, font: ImageFont.FreeTypeFont | ImageFont.ImageFont) -> int:
         bbox = font.getbbox(text)
-        return bbox[2] - bbox[0]
+        return math.ceil(bbox[2] - bbox[0])
 
     @classmethod
     def _wrap_text(

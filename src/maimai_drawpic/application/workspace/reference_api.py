@@ -97,7 +97,7 @@ class ReferenceAPIService:
                     "asset": None if operation == "delete" else self._asset(result, asset_id),
                     "deleted": operation == "delete"}
 
-        return await self.workspace._run_transaction(commit)
+        return await self.workspace._run_transaction(commit, integration="drawpic_reference_update")
 
     async def image(self, asset_id: str, kind: str, version: str, offset: int) -> Dict[str, Any]:
         if not isinstance(version, str) or version and not re.fullmatch(r"[a-f0-9]{64}", version):
@@ -105,10 +105,7 @@ class ReferenceAPIService:
         if not isinstance(kind, str) or kind not in {"preview", "original"}:
             raise ValueError("参考图片读取类型只能是 preview 或 original")
         if kind == "original":
-            try:
-                return await asyncio.to_thread(self.assets.original_chunk, asset_id, version, offset)
-            except FileNotFoundError:
-                raise TaskRequestError("REFERENCE_NOT_FOUND", "参考图片文件缺失，请恢复或替换图片") from None
+            return await asyncio.to_thread(self.assets.original_chunk, asset_id, version, offset)
         if offset != 0 or type(offset) is not int:
             raise ValueError("预览图不使用分块偏移")
 
@@ -164,4 +161,4 @@ class ReferenceAPIService:
             status = await self.workspace._refresh_committed(updated)
             return {**await self.settings(), **status}
 
-        return await self.workspace._run_transaction(commit)
+        return await self.workspace._run_transaction(commit, integration="drawpic_reference_settings_set")

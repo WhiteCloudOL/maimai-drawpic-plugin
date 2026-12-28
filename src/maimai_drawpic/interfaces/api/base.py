@@ -4,9 +4,10 @@ from functools import wraps
 from inspect import signature
 from typing import Any, Awaitable, Callable, Dict, Literal, Optional
 
+from .. import Endpoint
 from ...application.workspace.service import WorkspaceService
-from ...application.access import access_restricted, require_chat_access, require_integration_api
-from ...domain.task_errors import TaskRequestError, task_error
+from ...application.access import access_restricted, require_chat_access
+from ...domain.task_errors import TaskRequestError, task_error, valid_request_id
 from ...infrastructure.observability.redaction import outward_error
 
 
@@ -21,7 +22,7 @@ class WorkspaceAPIBase:
 
 def drawing_endpoint(kind: Literal["resource", "task", "submit", "cancel", "listing"] = "resource") -> Callable:
     """统一公开接口的权限、参数错误和业务状态，不依赖接口名称判断协议。"""
-    def decorate(handler: Callable[..., Awaitable[Dict[str, Any]]]) -> Callable:
+    def decorate(handler: Endpoint[Dict[str, Any]]) -> Callable:
         parameters = signature(handler)
 
         @wraps(handler)
@@ -29,15 +30,16 @@ def drawing_endpoint(kind: Literal["resource", "task", "submit", "cancel", "list
             workspace = self._workspace()
             values = dict(kwargs)
             try:
+                config = workspace.get_config().general
+                workspace.require_integration(handler.__name__)
                 try:
                     values = parameters.bind(self, *args, **kwargs).arguments
                 except TypeError:
                     raise ValueError("接口参数缺失或包含未知参数") from None
-                config = workspace.get_config().general
-                require_integration_api(config, workspace.ctx.logger, handler.__name__)
                 stream_id = values.get("stream_id", "")
                 if isinstance(stream_id, str) and stream_id.strip() and access_restricted(config):
                     context = await workspace.tasks.get_service().stream_service.existing_stream_context(stream_id.strip())
+                    workspace.require_integration(handler.__name__)
                     require_chat_access(workspace.get_config().general, context, workspace.ctx.logger)
                 result = await handler(self, *args, **kwargs)
             except (ValueError, PermissionError) as exc:
@@ -49,7 +51,7 @@ def drawing_endpoint(kind: Literal["resource", "task", "submit", "cancel", "list
                 if kind in {"task", "submit", "cancel"}:
                     result.update(task_id=None, status="not_accepted", images=[], retry_after_ms=0)
                 if kind == "submit":
-                    result.update(accepted=False, request_id=values.get("request_id", ""))
+                    result.update(accepted=False, request_id=valid_request_id(values.get("request_id")))
                 elif kind == "cancel":
                     result.update(cancel_requested=False, upstream_cancelled=None)
                 elif kind == "listing":

@@ -279,6 +279,41 @@ def test_empty_workspace_load_and_presets(make_plugin):
     asyncio.run(run())
 
 
+def test_workspace_round_trips_all_default_catalog_entries_without_exposing_secrets(make_plugin):
+    async def run():
+        plugin = make_plugin(configured=False)
+        await plugin.on_load()
+        try:
+            snapshot = await plugin.workspace_bootstrap()
+            assert {entry["kind"] for entry in snapshot["catalog"]} == set(storage.PLATFORM_NAMES)
+            expected = set()
+            for entry in snapshot["catalog"]:
+                config = dict(entry["defaults"])
+                if "api_key" in config:
+                    config["api_key"] = "catalog-fixture-key"
+                name = entry["default_name"]
+                result = await plugin.workspace_provider_save(
+                    json.dumps({"kind": entry["kind"], "name": name, "config": config}), snapshot["revision"],
+                )
+                assert not result.get("__workspace_error__")
+                expected.update((entry["kind"], model) for model in config.get("models", []))
+                snapshot = await plugin.workspace_bootstrap()
+            assert "catalog-fixture-key" not in json.dumps(snapshot)
+            assert len(snapshot["providers"]) == len(storage.PLATFORM_NAMES)
+            assert {(m["provider"], m["upstream_model"]) for m in snapshot["models"]} == expected
+            for model in snapshot["models"]:
+                assert model["draw"] or model["edit_image"]
+                assert bool(model["max_source_images"]) == model["edit_image"]
+                assert 0 <= model["max_source_images"] <= 8
+                assert model["api_edit_image"] == model["edit_image"]
+            assert not next(m for m in snapshot["models"] if m["provider"] == "zhipu")["edit_image"]
+            assert not next(m for m in snapshot["models"] if m["upstream_model"] == "Qwen/Qwen-Image-Edit-2509")["draw"]
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
 def test_tasks_images_idempotency_and_config_refresh(make_plugin, monkeypatch):
     async def run():
         plugin = make_plugin()
@@ -437,7 +472,7 @@ def test_legacy_fallback_is_migrated_and_reset_defaults_are_safe(make_plugin):
     assert common["general"]["fallback_models"] == ["legacy-model"]
     assert "fallback_model" not in common["general"]
     assert DrawpicConfig().general.default_model == ""
-    assert DrawpicConfig().openai.models == ["gpt-image-2.5"]
+    assert DrawpicConfig().openai.models == ["gpt-image-2.6-flare"]
 
 
 def test_artifact_retention_respects_capacity_age_and_owned_directories(tmp_path):
@@ -654,3 +689,80 @@ def test_workspace_settings_migration_preserves_toml_host_values(tmp_path):
     restarted = storage.WorkspaceConfigStore(tmp_path / "data", config_path)
     restarted.initialize({"plugin": config["plugin"], "proxy": config["proxy"]})
     assert restarted.effective_config({}).general.default_model == "existing-model"
+
+
+def test_partial_save_after_failed_refresh_keeps_persisted_secrets_and_custom_prompts(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            workspace = plugin._workspace()
+            before = await plugin.workspace_bootstrap()
+
+            async def fail_refresh(values):
+                raise RuntimeError("test update failure")
+
+            async def save(values, revision):
+                return await plugin.workspace_settings_save(json.dumps(values), revision)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(workspace, "apply_settings", fail_refresh)
+                first = await save({"general": {
+                    "references": {"deepseek_api_key": "private-fixture-key", "self_reference_prompt": "自定义指引"},
+                    "prompt_review_prompt": "审核自定义规则", "tool_prompts": {"draw": "自定义工具说明"},
+                }}, before["revision"])
+                assert first["saved"] and first["runtime_refresh_pending"]
+                snapshot = await plugin.workspace_bootstrap()
+                assert snapshot["runtime_refresh_pending"] and snapshot["deepseek_search_key_configured"]
+                assert "private-fixture-key" not in json.dumps(snapshot)
+            old_page = {"general": {"failure_reason_enabled": False, "references": {"deepseek_api_key": ""}}}
+            second = await save(old_page, first["revision"])
+            assert second["saved"] and not second.get("runtime_refresh_pending")
+            general = plugin.config.general
+            assert general.references.deepseek_api_key == "private-fixture-key"
+            assert general.references.self_reference_prompt == "自定义指引"
+            assert general.prompt_review_prompt == "审核自定义规则" and general.tool_prompts.draw == "自定义工具说明"
+            assert general.default_model == before["settings"]["general"]["default_model"]
+            assert not general.failure_reason_enabled
+            for invalid in ({"general": 123}, {"general": {"references": False}}, {"style": "not-an-object"}):
+                result = await save(invalid, second["revision"])
+                assert result.get("__workspace_error__") and not result.get("saved")
+            assert (await save({"clear_deepseek_api_key": True}, second["revision"]))["saved"]
+            assert not plugin.config.general.references.deepseek_api_key
+            assert plugin.config.general.references.self_reference_prompt == "自定义指引"
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+def test_unsaved_cross_origin_discovery_never_forwards_stored_secret(make_plugin, monkeypatch):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            unsafe = "https://another.invalid/v1"
+            calls = []
+
+            async def fake_fetch(kind, values, proxy):
+                calls.append((values["base_url"], values["api_key"]))
+                return {"models": []}
+
+            record = (await plugin.workspace_bootstrap())["providers"][0]
+            workspace = plugin._workspace()
+            patch = {"kind": record["kind"], "id": record["id"], "config": {"api_key": ""}}
+            monkeypatch.setitem(workspace.discover_models.__globals__, "fetch_models", fake_fetch)
+            for url in (unsafe, "http://api.openai.com/v1", "https://api.openai.com:10443/v1"):
+                patch["config"]["base_url"] = url
+                result = await plugin.workspace_provider_models(json.dumps(patch))
+                assert "密钥" in result["__workspace_error__"] or "API Key" in result["__workspace_error__"]
+                assert not calls
+            patch["config"]["base_url"] = "https://api.openai.com:443/v2"
+            assert (await plugin.workspace_provider_models(json.dumps(patch))) == {"models": []}
+            patch["config"].update(base_url=unsafe, api_key="new-fixture")
+            assert (await plugin.workspace_provider_models(json.dumps(patch))) == {"models": []}
+            assert calls == [("https://api.openai.com:443/v2", "secret-fixture-key"), (unsafe, "new-fixture")]
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())

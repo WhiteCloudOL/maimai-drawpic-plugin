@@ -1,17 +1,20 @@
 """commands/styles.py 的插件组件。"""
 
-from typing import Any
+from typing import Any, TYPE_CHECKING
 
 from ...application.access import ChatAccessDenied
 from ...infrastructure.observability.redaction import outward_error
 from ..chat.texts import build_style_reply_lines, build_style_text
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
 
 
 class StyleCommandMixin:
     """commands/styles.py 对应的插件行为。"""
 
     async def _handle_style_command(
-        self,
+        self: "DrawpicPlugin",
         *,
         rest_payload: str,
         message: Any,
@@ -55,7 +58,6 @@ class StyleCommandMixin:
                 prompt=positive_prompt,
                 drawing_style=style_name,
                 use_reference_features=True,
-                reference_options={"user_request": "/绘图 风格 " + rest_payload},
                 request_negative_prompt=negative_prompt,
                 stream_id=stream_id,
                 source_image_bytes_list=source_images,

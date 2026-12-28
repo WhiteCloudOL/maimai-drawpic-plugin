@@ -1,23 +1,48 @@
 """tools/drawing.py 的插件组件。"""
 
 from maibot_sdk import Tool
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, TYPE_CHECKING, Union
 
 from ...application.access import ChatAccessDenied
+from ...application.references.intent import automatic_sources, chat_allows_web
 from ...domain.configuration.tool_prompts import effective_prompt
 from ...infrastructure.observability.redaction import outward_error
 from ...infrastructure.storage.platforms import parse_json_object
 from ..chat.access import chat_access_endpoint
-from ..chat.context import user_request_from_segments
-from ..chat.message_images import collect_command_source_image_inputs, decode_image_base64, find_source_image_inputs
+from ..chat.context import message_sender_id, user_request_from_segments
+from ..chat.message_images import collect_command_source_image_inputs, decode_source_images, find_source_image_inputs
 from .schemas import DRAW_TOOL_PARAMETERS_SCHEMA, EDIT_IMAGE_TOOL_PARAMETERS_SCHEMA
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
+
+
+def _normalize_chat_fields(values: Dict[str, Any]) -> None:
+    """空选项保持关闭，单值按一个选项处理。未知来源交给正式校验，不扩展为默认来源。"""
+    for key in ("user_request", "web_reference_subject"):
+        if key in values and values[key] is None:
+            values[key] = ""
+    for key in ("material_sources", "self_reference_ids", "self_reference_tags", "reference_ids"):
+        if key not in values:
+            continue
+        supplied = values[key]
+        if supplied is None or (isinstance(supplied, str) and not supplied.strip()):
+            values[key] = []
+            continue
+        items = [supplied] if isinstance(supplied, str) else supplied
+        if not isinstance(items, list) or not all(isinstance(item, str) for item in items):
+            continue
+        if key == "material_sources":
+            values[key] = list(dict.fromkeys(item.strip().casefold() for item in items if item.strip()))
+        else:
+            values[key] = [item.strip() for item in items]
 
 
 class DrawingToolMixin:
     """tools/drawing.py 对应的插件行为。"""
 
     def _drawing_reference_options(
-        self, kwargs: Dict[str, Any], reference_options: Optional[Union[Dict[str, Any], str]], *, prompt: str = "",
+        self: "DrawpicPlugin", kwargs: Dict[str, Any], reference_options: Optional[Union[Dict[str, Any], str]], *, prompt: str = "",
     ) -> Dict[str, Any]:
         """自身识别只读取宿主本轮原话，素材取材沿用独立的请求文本。"""
         if reference_options is None:
@@ -35,6 +60,7 @@ class DrawingToolMixin:
                     raise ValueError("参考选项 reference_options 必须为 JSON 对象，且不超过 60 KiB") from None
         else:
             raise ValueError("参考选项 reference_options 必须为 JSON 对象")
+        _normalize_chat_fields(values)
         provided_request = values.get("user_request", "")
         if "multi_reference_confirmed" in values:
             raise ValueError("多图能力必须由用户确认，不能由聊天模型声明已确认")
@@ -61,11 +87,15 @@ class DrawingToolMixin:
         if isinstance(subject, str) and subject.strip() and refs.allow_web_material_search:
             values["web_reference_subject"] = subject.strip()
             values.setdefault("material_sources", ["web"])
-        elif values["self_reference"] == "required" or not host_request:
-            values.setdefault("material_sources", [])
+        elif "material_sources" not in values:
+            values["material_sources"] = automatic_sources(
+                host_request, refs, self_required=values["self_reference"] == "required",
+            )
         sources = values.get("material_sources")
         if isinstance(sources, list):
             disabled = [source for source in ("chat", "web") if source not in refs.enabled_material_sources]
+            if host_request and not chat_allows_web(host_request):
+                disabled.append("web")
             sources = [source for source in sources if source not in disabled]
             values["material_sources"] = sources
             if "web" not in sources:
@@ -90,7 +120,7 @@ class DrawingToolMixin:
     )
     @chat_access_endpoint
     async def handle_draw(
-        self,
+        self: "DrawpicPlugin",
         prompt: str,
         user_id: str = "",
         model: str = "",
@@ -110,10 +140,11 @@ class DrawingToolMixin:
             return {"success": False, "message": "提示词不能为空"}
 
         try:
-            context = self._extract_invocation_context(kwargs=kwargs, llm_user_id=user_id)
+            context = self._extract_invocation_context(kwargs={**kwargs, "user_id": user_id})
             return await self._start_background_image_request(
                 defer_prompt_review=True,
                 use_reference_features=True,
+                message_sender=message_sender_id(kwargs.get("message")),
                 drawing_style=style,
                 reference_options=self._drawing_reference_options(kwargs, reference_options, prompt=prompt),
                 prompt=prompt.strip(),
@@ -146,7 +177,7 @@ class DrawingToolMixin:
     )
     @chat_access_endpoint
     async def handle_edit_image(
-        self,
+        self: "DrawpicPlugin",
         prompt: str,
         user_id: str = "",
         source_message_id: str = "",
@@ -169,7 +200,7 @@ class DrawingToolMixin:
 
         try:
             draw_service = self._require_draw_service()
-            context = self._extract_invocation_context(kwargs=kwargs, llm_user_id=user_id)
+            context = self._extract_invocation_context(kwargs={**kwargs, "user_id": user_id})
             live_context = await self._require_stream_service().resolve_live_stream_context(
                 stream_id=context["stream_id"],
                 user_id=context["user_id"],
@@ -207,22 +238,16 @@ class DrawingToolMixin:
                     platform=platform_name,
                 )
                 return {"success": False, "message": f"指定模型不可用：{resolved_model}"}
-            # 火山引擎使用统一模型列表，按模型名能力标记和全局黑名单提前校验。
-            check_model = resolved_model
-            if provider_name == "volcengine":
-                try:
-                    check_model = router.resolve_volcengine_model_for_task(resolved_model, "edit_image")
-                except ValueError:
-                    check_model = resolved_model
+            # 由同一能力入口处理平台限制、模型标记和手动名单。
             capability = router.evaluate_model_task_capability(
-                check_model,
+                resolved_model,
                 "edit_image",
             )
             if not capability.allowed:
                 self.ctx.logger.warning(
                     "edit_image 拒绝不支持的模型任务: model=%s provider=%s "
                     "task_type=edit_image capability_source=%s reason=%s",
-                    check_model,
+                    resolved_model,
                     provider_name,
                     capability.source,
                     capability.reason,
@@ -236,20 +261,10 @@ class DrawingToolMixin:
                 )
                 return {
                     "success": False,
-                    "message": (
-                        f"{capability.reason}，无法调用 edit_image 图生图。"
-                        "请自然告知用户当前只能文生图，不能基于已有图片修改，或提示切换到支持图生图的模型。"
-                    ),
+                    "message": f"{capability.reason}，请切换到支持图生图的模型。",
                 }
-            lookup_stream_id = await self._require_stream_service().resolve_live_stream_id(
-                stream_id=normalized_stream_id,
-                user_id=normalized_user_id,
-                group_id=normalized_group_id,
-                platform=platform_name,
-            )
             current_message = kwargs.get("message")
             lookup_stream_ids = self._build_image_lookup_stream_ids(
-                lookup_stream_id,
                 normalized_stream_id,
                 message=current_message,
             )
@@ -262,7 +277,7 @@ class DrawingToolMixin:
                     source_image_base64=source_image_base64,
                     current_message=current_message if isinstance(current_message, dict) else None,
                 )
-            source_image_bytes_list = [decode_image_base64(image.base64_data) for image in source_image_inputs]
+            source_image_bytes_list = await decode_source_images(source_image_inputs)
             source_image_urls = [image.url for image in source_image_inputs]
             self.ctx.logger.debug(
                 "edit_image 已收集源图: stream_id=%s lookup_stream_ids=%s source_image_count=%s matched_message_id=%s",
@@ -274,6 +289,7 @@ class DrawingToolMixin:
             return await self._start_background_image_request(
                 defer_prompt_review=True,
                 use_reference_features=True,
+                message_sender=message_sender_id(kwargs.get("message")),
                 drawing_style=style,
                 reference_options=self._drawing_reference_options(kwargs, reference_options, prompt=prompt),
                 reference_task_type="edit_image",
@@ -302,13 +318,7 @@ class DrawingToolMixin:
         except ValueError as exc:
             reason = outward_error(self, exc)
             await self._send_invocation_failure_notice(reason=reason, kwargs=kwargs, user_id=user_id)
-            return {
-                "success": False,
-                "message": (
-                    f"{reason}。无法调用 edit_image 图片编辑；请自然告知用户需要先发送一张真实图片，"
-                    "或回复/指定包含图片的消息后再编辑。"
-                ),
-            }
+            return {"success": False, "message": reason}
         except Exception as exc:
             reason = outward_error(self, exc)
             self.ctx.logger.error("启动后台编辑图片失败: %s", exc, exc_info=True)
