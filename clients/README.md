@@ -2,7 +2,7 @@
 
 面向其他 MaiBot 插件开发者，封装短 RPC 的提交、查询、分块读取与保存。Python ≥3.12，仅依赖标准库；运行时注入自己的 `ctx.api`，不导入绘图插件内部目录。
 
-当前绘图服务最低要求 MaiBot 1.3.19、插件 SDK 2.20.0。SDK 的 `ctx.api.call` 已返回解包后的业务结果，客户端直接校验该结果。
+当前绘图服务最低要求 MaiBot 1.5.0、插件 SDK 2.24.0。SDK 的 `ctx.api.call` 已返回解包后的业务结果，客户端直接校验该结果。
 
 ## 复制使用
 
@@ -38,7 +38,7 @@ result = await client.generate(
 
 `saved_request_id` 由调用方在首次请求前持久化；结果中的 task_id 也需要保存。完整运行函数、LLM 工具、图生图和超时恢复见[联动指南](../docs/integration.md)。
 
-此客户端对应绘图插件 **2.3.0 的统一 API**。全部调用使用 `drawpic_*` 名称，无需选择接口版本；复制的客户端和绘图服务需同步更新。客户端未发布到 PyPI，不要求创建 pyproject.toml。
+此客户端对应绘图插件 **自 2.3.0 起采用的统一 API**。全部调用使用 `drawpic_*` 名称，无需选择接口版本；复制的客户端和绘图服务需同步更新。客户端未发布到 PyPI，不要求创建 pyproject.toml。
 
 直接 SDK 调用与客户端使用相同的对象参数：参考选项传 `reference_options`、偏好传 `preferences`、预设传 `preset`，均为字典，不传 JSON 字符串。全部接口含 `error` 字段。
 
@@ -62,7 +62,7 @@ result = await client.generate(
 
 构造参数：单次 RPC 默认 8 秒（大于 0、最多 30 秒），查询间隔默认 3 秒（大于 0、最多 60 秒），单图上限 64 MiB、单次结果上限 128 MiB。`generate`/`wait` 的总预算需大于 0、最多 3600 秒，包括 RPC、sleep 与取图，不能突破外层组件超时。
 
-`SimpleDrawingRequest`、`DrawingRequest`、`DrawingPreferences` 和 `DrawingReferenceSettings` 提供参数类型。高级提交支持图片 bytes 或 Base64 的列表/元组；底层仍传 Base64。OpenAI/NAI 参数可覆盖本次任务，详见[参数继承规则](../docs/integration.md#drawpic_submit提交任务)。图库和工作台配置有各自独立的 revision，不能混用。设置写入不自动重试；DrawingTransportError 表示结果可能未确认，应重新读取核对。平台、密钥和通用运行配置不开放写入。
+`SimpleDrawingRequest`、`DrawingRequest`、`DrawingPreferences` 和 `DrawingReferenceSettings` 提供参数类型。高级提交接受由图片 bytes 或 Base64 组成的列表或元组，每张编码后最多 8 MiB。MaiBot 1.5 单条消息最多 32 MiB。客户端为消息封装预留 64 KiB，合计超限会在调用前抛出 `ValueError`。OpenAI/NAI 参数可覆盖本次任务，详见[参数继承规则](../docs/integration.md#drawpic_submit提交任务)。图库和工作台配置有各自独立的 revision，不能混用。设置写入不自动重试；DrawingTransportError 表示结果可能未确认，应重新读取核对。平台、密钥和通用运行配置不开放写入。
 
 保存使用同目录临时文件；默认通过排他硬链接建立目标，需要目标文件系统支持硬链接（常见 NTFS/ext4 支持）。显式 `overwrite=True` 原子替换目标。路径必须由调用方限制在自己的获授目录；不采用上游文件名拼路径。
 

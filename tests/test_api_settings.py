@@ -1,6 +1,8 @@
 """公开绘图设置与请求恢复：真实组件收集、本地持久化及模拟 RPC。"""
 
+from aiohttp import web
 from hashlib import sha256
+from test_model_discovery import server
 from test_drawing_client import DrawingClient, DrawingError, LocalAPI
 from test_workspace import image_bytes, make_plugin as make_plugin
 import asyncio
@@ -254,4 +256,50 @@ def test_novelai_task_overrides_inherit_without_mutating_preferences(make_plugin
             assert len(generated) == 1
         finally:
             await plugin.on_unload()
+    asyncio.run(run())
+
+
+def test_long_discovered_model_round_trips_through_workspace_preferences_and_api(make_plugin, monkeypatch, unused_tcp_port):
+    async def run():
+        plugin = make_plugin(False)
+        await plugin.on_load()
+        provide_streams(plugin, monkeypatch)
+        label, upstream = "A" * 80, "image-" + "b" * 294
+        name = f"{label}/{upstream}"
+        submitted = []
+
+        async def handle(request: web.Request) -> web.Response:
+            if request.method == "GET":
+                assert request.path == "/v1/models"
+                return web.json_response({"data": [{"id": upstream}]})
+            assert request.path == "/v1/images/generations"
+            submitted.append((await request.json())["model"])
+            return web.json_response({"data": [{"b64_json": base64.b64encode(image_bytes()).decode("ascii")}]})
+
+        try:
+            async with server(handle, unused_tcp_port) as address:
+                initial = await plugin.workspace_bootstrap()
+                config = {"api_key": "local-key", "base_url": address + "/v1"}
+                found = await plugin.workspace_provider_models(json.dumps({"kind": "openai", "config": config}))
+                assert found["models"][0]["id"] == upstream
+                config.update(models=[upstream], default_openai_compatibility_mode="images_api", enabled=True)
+                saved = await plugin.workspace_provider_save(
+                    json.dumps({"kind": "openai", "config": config, "name": label}), initial["revision"],
+                )
+                assert "__workspace_error__" not in saved
+                client = DrawingClient(LocalAPI(plugin))
+                assert (await client.models())["models"][0]["name"] == name
+                changed = await client.set_preferences("actual-stream", model=name)
+                assert changed["preferences"]["model"] == name
+                first = await plugin.workspace_submit(json.dumps({"prompt": "flower", "model": name}))
+                second = await plugin.drawpic_submit("sun", model=name)
+                assert "task_id" in first and second["accepted"]
+                await asyncio.gather(*tuple(plugin._require_draw_service().background_tasks))
+                assert submitted == [upstream, upstream]
+                too_long = await plugin.drawpic_submit("moon", model=name + "x")
+                assert too_long["error"]["code"] == "INVALID_REQUEST"
+                assert len(submitted) == 2
+        finally:
+            await plugin.on_unload()
+
     asyncio.run(run())

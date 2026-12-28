@@ -71,7 +71,7 @@ class DrawingTransportError(RuntimeError):
         self.task_id, self.request_id = task_id, request_id
 
 
-def validate_error(error: Any, *, task_id: Optional[str] = None, request_id: str = "") -> None:
+def validate_error(error: Any, *, task_id: Optional[str] = None, request_id: str = "") -> Dict[str, Any]:
     if (
         not isinstance(error, dict)
         or not isinstance(error.get("code"), str)
@@ -80,11 +80,12 @@ def validate_error(error: Any, *, task_id: Optional[str] = None, request_id: str
         or any(name in error and type(error[name]) is not bool for name in ("retry_query", "retry_submit"))
     ):
         raise DrawingTransportError("业务错误响应格式无效", task_id=task_id, request_id=request_id)
+    return error
 
 
 class DrawingError(RuntimeError):
-    def __init__(self, error: Dict[str, Any], *, task_id: Optional[str] = None, request_id: str = "") -> None:
-        validate_error(error, task_id=task_id, request_id=request_id)
+    def __init__(self, error: object, *, task_id: Optional[str] = None, request_id: str = "") -> None:
+        error = validate_error(error, task_id=task_id, request_id=request_id)
         super().__init__(error["message"])
         self.code = error["code"]
         self.retry_query = bool(error.get("retry_query", False))

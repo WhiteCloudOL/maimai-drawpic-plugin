@@ -4,9 +4,9 @@
 
 插件 ID 为 `maimai-drawpic-plugin`。所有接口均通过 Host 转发的 `ctx.api.call` 调用，没有额外 HTTP 监听、令牌或跨实例服务。
 
-2.3.0 提供统一的 17 个公开接口，包含简易绘图、高级提交、自我参考设置、参考图库管理、两类绘图预设、素材来源、幂等任务恢复和会话偏好。接口及客户端需一起更新，不提供旧协议兼容入口。运行环境最低为 **MaiBot 1.3.19、插件 SDK 2.20.0、Python 3.12**，具体上限见 [_manifest.json](../_manifest.json)。[MaiBot 1.3.19 的依赖声明](https://github.com/Mai-with-u/MaiBot/blob/v1.3.19/pyproject.toml)首次将 SDK 最低依赖提升至 2.20.0。
+绘图插件提供统一的 17 个公开接口，包含简易绘图、高级提交、自我参考设置、参考图库管理、两类绘图预设、素材来源、幂等任务恢复和会话偏好。接口及客户端需一起更新，不提供旧协议兼容入口。运行环境最低为 **[MaiBot 1.5.0](https://github.com/Mai-with-u/MaiBot/blob/v1.5.0/pyproject.toml)、插件 SDK 2.24.0、Python 3.12**，具体上限见 [_manifest.json](../_manifest.json)。
 
-目录：[接口目录](#接口目录) · [接入准备](#接入准备) · [最小调用](#最小调用) · [简易/高级调用](#简易调用与高级调用) · [高级提交](#drawpic_submit提交任务) · [参考素材](#参考与素材选项) · [查询恢复](#任务查询与恢复) · [图片读取](#drawpic_image读取图片) · [取消和列表](#任务取消与列表) · [模型目录](#drawpic_models模型目录) · [会话偏好](#会话偏好读写) · [绘图预设](#drawpic_presets绘图预设管理) · [参考目录](#drawpic_references参考目录) · [图库管理](#drawpic_reference_update参考图管理) · [自我设置](#drawpic_reference_settings自我参考及预设设置) · [客户端](#drawingclient方法与结果) · [完整示例](#完整接入示例) · [错误处理](#错误与恢复规则) · [权限和资源](#权限与资源边界)。
+目录：[接口目录](#接口目录) · [接入准备](#接入准备) · [最小调用](#最小调用) · [简易/高级调用](#简易调用与高级调用) · [高级提交](#drawpic_submit提交任务) · [参考素材](#参考与素材选项) · [查询恢复](#任务查询与恢复) · [图片读取](#drawpic_image读取图片) · [取消和列表](#任务取消与列表) · [模型目录](#drawpic_models模型目录) · [会话偏好](#会话偏好读写) · [绘图预设](#drawpic_presets绘图预设管理) · [参考目录](#drawpic_references参考目录) · [图库管理](#drawpic_reference_update参考图管理) · [自我设置](#drawpic_reference_settings自我参考及预设设置) · [客户端](#drawingclient-方法与结果) · [完整示例](#完整接入示例) · [错误处理](#错误与恢复规则) · [权限和资源](#权限与资源边界)。
 
 ## 接口目录
 
@@ -70,7 +70,7 @@ async def submit_once(ctx, prompt, saved_request_id):
 
 LLM Tool 应优先使用 `submit` 并快速返回句柄；后续另查状态。不要把长等待塞进快到期的工具，也不要因为工具超时而换键重新绘图。后台协程需要由调用插件生命周期管理引用、异常和卸载取消。
 
-直接 SDK 调用时，**SDK 2.20.0 与 2.22.1 均已解开 Host 的 `success/result` 包装**。`ctx.api.call` 直接返回下文的业务对象，不能再取一次 `response["result"]`：
+直接 SDK 调用时，**SDK 2.24.0 已解开宿主的 `success/result` 包装**。`ctx.api.call` 直接返回下文的业务对象，不能再取一次 `response["result"]`：
 
 ```python
 import asyncio
@@ -125,7 +125,7 @@ async def quick_draw(ctx, prompt, saved_request_id, reference_id=""):
 | 参数 | 类型/默认值 | 说明 |
 | --- | --- | --- |
 | `prompt` | 必填字符串 | 1～16000 字符，当前绘图/编辑描述 |
-| `model` | 字符串，`""` | 已启用的完整 `平台名称/模型名称`，最多 200 字符；省略用工作台默认模型 |
+| `model` | 字符串，`""` | 已启用的完整 `平台名称/模型名称`，最多 381 字符；省略用工作台默认模型 |
 | `negative_prompt` | 字符串，`""` | 最多 16000 字符；按目标实例反向词开关、默认词和模板规则处理 |
 | `style` | 字符串，`""` | 预设名，最多 80 字符；空/default 用当前模式的自动匹配与默认项；`none` 跳过预设 |
 | `task_type` | `draw` / `edit_image`，默认 `draw` | 文生图严格不加图片；使用自我图、预设图、素材图时明确传 `edit_image` |
@@ -139,7 +139,7 @@ async def quick_draw(ctx, prompt, saved_request_id, reference_id=""):
 
 `model` 省略时不自动切换为会话模型。需要会话覆盖时先调用偏好读取接口，再显式传入所需值。API 不推断 QQ 号、OpenID 或自行生成会话 hash。
 
-单张 RPC Base64 编码最长 8 MiB 字符；解码后仍受单图 20 MiB、总计 40 MiB、真实图片和像素限制。客户端传入 `bytes` 只是在线程中编码，不会绕过服务端限制。与图库、预设、搜索素材合并后也须通过总图数、体积、所选模型能力及已有硬限制。
+单张源图的 Base64 文本最多 8 MiB，对应原始文件最多 6 MiB。MaiBot 1.5 的整条 RPC 消息最多 32 MiB。`DrawingClient` 预留 64 KiB 给消息封装，按编码后的所有源图和其他参数合计检查。超限会在调用前抛出 `ValueError`，无需查询提交状态。传入 `bytes` 时客户端会在线程中编码。与图库、预设、搜索素材合并后，合计最多 8 张、40 MiB，还要符合像素和模型限制。
 
 受理响应包含完整任务快照，另有：
 
@@ -226,27 +226,31 @@ async def draw_bot(ctx, saved_request_id):
 | `["web"]` | 仅为具体角色、特定物件或明确参考图请求调用管理员选择的搜索服务 |
 | `["chat", "web"]` | 分别按接续前图和具体实体条件触发，已有合适参考时不重复搜索 |
 
-选择 `chat` 必须提供真实可访问的 stream_id；即使没有黑白名单，也不能省略会话校验。**该参数同时沿用结果投递契约**，因此调用前必须确认允许读取该聊天并发送结果。仅填写 stream_id 不等于允许历史搜索。
+选择 `chat` 必须提供真实可访问的 `stream_id`。**在公开 API 中，指定会话也表示向该会话投递结果。** 只有同时获得取材和投递授权时才使用。仅传 `stream_id` 不会开启历史搜索。工作台支持只读聊天并在本地查看结果，该选项不属于公开 API。
 
 检查围绕“目标实体 + 图片用途”进行。已有一张机器人图片，不代表同框角色或特定服装已有可靠参考。原创人物、通用海边等通常无需搜索；角色、服装版本或具体物件则需要核对。搜索结果先经过真实图片与尺寸校验，再进行视觉匹配；网页标题和图片描述不作为图片输入。
 
 来源关闭时零调用；显式请求关闭来源时报错。配置或鉴权错误会报告，单个网页或图片不可用时记录原因并检查剩余候选，全部不可用则报错，不会静默换服务。搜索结果不自动写入图库。
 
-当前 SDK 搜索返回网页链接与正文，没有通用搜图候选字段。插件会有界提取正文中的图片链接；必要时按同一代理、地址及跳转规则读取网页图片标记。搜索服务必须由管理员在 MaiBot 配置并分配给联网搜索，插件不读取或复制其凭据。当前 SDK 的 `web.search` / `web.fetch` 只使用统一分配的服务，不支持服务商参数或服务目录查询；更换服务商需在 MaiBot 中调整分配。
+`web_search_provider="maibot"` 默认使用宿主分配的搜索服务。SDK 2.24.0 的 `web.search` 和 `web.fetch` 不提供选商参数或服务目录。插件解析结果里的图片链接、正文和页面图片标记，在同一代理策略下逐跳检查地址。更改服务商需在 MaiBot 调整分配，插件不读取其凭据。
 
-工作台另提供独立 DeepSeek Search/Fetch API 路径，选择 `web_search_provider="deepseek"` 后使用工作台私有密钥。默认 `maibot` 路径继续使用宿主服务。调用方不能通过单次选项切换服务、设置密钥或覆盖管理员的识别模型。独立 Search API 返回网页，本次未接入带图输入的以图搜图工具。
+选择 `web_search_provider="deepseek"` 时，插件用工作台独立保存的密钥调用 [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/guides/search/)，通过 `type="text_to_image"` 按文字检索已有图片。搜索服务只接收公开检索词，不发送自我图库图片或聊天原图。候选图片下载后由所选识别模型核对。调用方不能在单次请求中更改服务、密钥或识别模型。
 
-取材识别给出 `chat_followup` 和具体实体需求。检索对象必须出现在用户请求中，允许全半角、大小写和空格差异。若模型改写检索词时丢失了原对象，插件按核对过的原词找图。不确定或普通新任务不会读取历史。聊天候选优先使用 MaiBot 已识别描述，信息不足时才视图核对。接续前图失败会要求补图，不用网图代替前图。
+取材识别给出 `chat_followup` 和具体实体需求。检索对象必须出现在用户请求中，允许全半角、大小写和空格差异。若模型改写检索词时丢失了原对象，插件按核对过的原词找图。不确定或普通新任务不会读取历史。只接续前图时，按消息时间选图。用户点明“我发的”或“你画的”时先按发件人筛选，再读取原图。若还要核对图中的具体对象，优先使用 MaiBot 已有的图片描述，缺少有效描述或无法确定时再让视觉模型核对。联动在群聊中无法核实“我”的身份时，请把用户明确授权的原图直接放入请求。无法读取指定图片时会要求补图。
 
 管理员可选择 MaiBot 提供的任务组或具体模型。`material_model` 默认使用 `vlm`，`task:任务组名` 选择宿主任务，`model:名称` 指定具体模型。建议选择快速多模态模型。调用方不能覆盖识别模型或扩大聊天范围。
 
-指定识别模型使用 SDK 2.20.0 已提供的 `ctx.llm.generate(prompt, task_name="vlm", model_name="已配置模型名称")`。名称来自 MaiBot 模型配置的 `name`，不是服务商原始模型 ID；即使与 `planner`、`vlm` 等任务同名，也严格选取该具体模型。`get_available_models()` 仅返回任务名称，不能据此列出所有具体模型，因此工作台让管理员输入名称，由宿主在调用时验证。工作台保存格式见[手动配置](manual-configuration.md#参考与素材字段)。
+指定识别模型使用 SDK 的 `ctx.llm.generate(prompt, task_name="vlm", model_name="已配置模型名称")`。名称来自 MaiBot 模型配置的 `name`，不是服务商原始模型 ID；即使与 `planner`、`vlm` 等任务同名，也严格选取该具体模型。`get_available_models()` 仅返回任务名称，不能据此列出所有具体模型，因此工作台让管理员输入名称，由宿主在调用时验证。工作台保存格式见[手动配置](manual-configuration.md#参考与素材字段)。
 
 触发关键词只在宿主的 planner 请求 Hook 中追加绘图提醒，不启动另一套规划流程，不在消息接收 Hook 中检查或唤醒回复，也不会直接调用绘图工具。管理员可在提示词设置中编辑工具说明和提醒正文。固定调用规则由插件追加；延迟工具的自定义说明也在当前请求尾部补充，保留原系统提示词、搜索结果和历史消息前缀。关键词、用户原话和时间不会动态写入提醒，避免无谓破坏 LLM 缓存。
 
-最多处理 3 个素材需求。每个任务只读取一次当前聊天最近 24 小时的消息，最多 `chat_material_search_limit` 条（默认 50，可设 1～200），各需求共享最多 6 张聊天候选图。每个对象最多搜索两轮，首轮未命中才换词。每轮最多读取 3 个网页，尝试下载 12 张图片，保留至多 6 张候选图。分批核对，匹配后停止。同一需求对相同内容只核对一次。视觉模型使用缩小的预览，绘图请求仍携带选中的原图，特殊格式会转为 PNG。
+最多处理 3 项素材需求。每个任务至多读取一次指定会话最近 24 小时的消息，最多 `chat_material_search_limit` 条（默认 50，可设 1～200），共用最多 6 张聊天候选图。每个公开对象最多搜两轮，首轮没命中才换词。每轮最多查 6 个搜索结果、补读 3 个网页、尝试 12 个图片链接、保留 6 张候选。同一需求内按内容去重。比较时若指定多张，已选中的图片会从下一轮候选中移除，其余候选仍需获得明确确认。每批最多 3 张网络候选组成带编号的预览。只有模型选中有效编号，才将对应图片加入绘图输入。特殊格式会转为 PNG，不会把拼图交给绘图模型。
 
-单个任务最多核对 12 张次候选图。单次识别默认限时 60 秒，可设 30～300 秒。视觉识别每张默认最多尝试 3 次（含首次），不匹配直接换图。文字分类仅在超时、连接中断时最多重试一次，设置为 1 次尝试时不重试。素材准备单独限时，默认 90 秒，可在「素材来源」设为 30～600 秒。搜索、下载及识别重试均计入总时限。
+自动取材默认最多新增一张图，接续前图优先。明确要求找多张参考图或分别取材时，已有素材需逐项核对。数量不足、对象不明或多图未开启时会返回原因，不会悄悄省掉指定素材。一个对象最多可明确要求三张，多个对象请逐个指明，每个对象核对一张。
+
+只有用户明确表示网图可选（例如“找参考图，找不到也行”），正常的空结果或核对不匹配才允许继续。搜索、下载、权限或识别出错仍会返回错误。该规则不放宽 `edit_image` 对源图的要求，也不适用于用户自己的照片、自我图库或已指定的参考图。
+
+单个任务最多核对 12 张次候选。单次识别默认 60 秒，可设 30～300 秒。每批视觉识别默认最多尝试 3 次（含首次）。遇到暂时性网络错误时按次数重试，没有匹配就看下一批。文字分类只在超时或连接中断时最多重试一次，尝试次数设为 1 时不重试。素材准备总限时默认 90 秒，可设 30～600 秒，搜索、下载及识别重试均计入。单次等待不会延长总时限。
 
 管理员可在工作台删除已结束任务。删除会移除对应的 `task_id`、`request_id` 映射和生成图片，之后无法再用原键恢复任务。不要在查询不到记录时自动重提，否则可能再次产生费用。删除操作只供工作台使用。
 
@@ -259,12 +263,12 @@ async def draw_group(ctx, real_stream_id, saved_request_id):
         reference_options={
             "self_reference": "required",
             "user_request": "画你和甘雨在海边的合照",
-            "material_sources": ["chat", "web"],
+            "material_sources": ["web"],
         },
     )
 ```
 
-此例要求自我参考、两个来源及相应多图合用配置已经由管理员开启/确认。图生图预设可以保持关闭。
+此例要求管理员开启自我参考和网络取材，保存机器人默认图，并确认模型支持自我图和其他图片合用。示例只查找一张外部素材，无须开启聊天取材或图生图预设。
 
 ### 多图与模式
 
@@ -337,12 +341,11 @@ async def recover_receipt(ctx, saved_request_id):
 ```python
 async def obtain_image(ctx, task_id, output_path):
     client = DrawingClient(ctx.api)
-    raw = await client.read_image(task_id, index=0)
-    await client.save_image(task_id, output_path, index=0)
-    return raw
+    # 只需要字节时改用 await client.read_image(task_id, index=0)。
+    return await client.save_image(task_id, output_path, index=0)
 ```
 
-`output_path` 是调用方自己有权写入的本地目录，客户端在线程内写入；服务器没有接收任意文件路径的接口。预览/缩略图返回 `data_url` 等图片元信息，MIME 以返回值为准，不能假定都是 JPEG。
+`output_path` 是调用方自己有权写入的本地目录，客户端在线程内写入；服务器没有接收任意文件路径的接口。预览和缩略图返回 `data_url`，`mime`、`size`、`width`、`height` 描述实际预览文件，`original` 保留原图的对应信息。读取成功时还会返回 `task_id`、`index`、`request_id`，可用来核对响应归属。
 
 尚未产生图片时为 `RESULT_NOT_READY`；过期/清理为 `RESULT_EXPIRED`。读取失败不等于生成失败，更不能据此重新生成。需要长期保存时，调用方及时复制到自己的授予目录。
 
@@ -352,7 +355,7 @@ async def obtain_image(ctx, task_id, output_path):
 
 参数 `task_id` 必填。返回任务的实际快照，另有 `cancel_requested` 与 `upstream_cancelled`（当前为 null）。客户端：`await client.cancel(task_id)`。
 
-只请求停止本地等待。上游可能已经受理并计费，不能承诺远端撤单；完成与取消竞争时保留实际终态。已完成任务不会为了取消而再次生成或投递。
+只请求停止本地等待。上游可能已经受理并计费，不能承诺远端撤单；完成与取消竞争时保留实际终态。已完成任务不会为了取消而再次生成或投递。任务登记期间返回 `cancel_requested=true` 后，可继续按原编号查询终态。要求投递的任务若在投递前取消，`status=cancelled` 且 `delivery.status=failed`，即本插件未发出图片。发送途中取消且未收到回执时，`delivery.status=unconfirmed`，请先核实会话。
 
 ### drawpic_tasks
 
@@ -360,7 +363,7 @@ async def obtain_image(ctx, task_id, output_path):
 | --- | --- | --- |
 | `page` | 1 | 整数 1～100，每页固定 12 条 |
 | `status` | `""` | 空值或任一任务状态 |
-| `search` | `""` | 最多 200 字符，按任务号、模型和消息文字筛选 |
+| `search` | `""` | 最多 200 字符，按任务号、模型、平台类型和消息文字筛选 |
 
 返回 `items/total/page/page_size/error`，items 为任务快照，不夹带缩略图内容。示例：`await client.tasks(page=1, status="running")`。这是当前实例的可信插件管理目录；调用插件不能直接无条件开放给普通聊天用户。
 
@@ -373,7 +376,7 @@ async def obtain_image(ctx, task_id, output_path):
 - `draw/draw_reason`：文生图能力与拒绝原因。
 - `edit_image/edit_reason`：整体图生图能力。
 - `api_edit_image/api_edit_reason`：是否接受公开 API/网页上传的本地图片输入；要求原图 URL 的模型可能不接受 Base64。
-- `max_source_images`：主线已知数量上限与插件 8 张安全上限的交集；不能据此推断未经确认的多图支持。
+- `max_source_images` 在模型不能图生图时为 0。可图生图时取模型已知上限和插件 8 张上限中的较小值。若平台未公布上限，返回 8，仅代表插件接收上限。提交本地图片还要检查 `api_edit_image`。
 
 目录仅供展示和事前检查；提交/生成前仍会重新检查实际模型能力。不增加自动多图试探或虚构的 `supports_multi_reference`。
 
@@ -389,7 +392,7 @@ async def obtain_image(ctx, task_id, output_path):
 
 | 字段 | 最大长度 | 含义 |
 | --- | --- | --- |
-| `model` | 200 | 已启用的完整模型名 |
+| `model` | 381 | 已启用的完整模型名 |
 | `openai_compatibility_mode` | 40 | OpenAI 兼容接口格式 |
 | `novelai_mode` | 40 | NovelAI 模式 |
 | `novelai_artist_tags` | 16000 | NAI 画师标签 |
@@ -438,7 +441,7 @@ async def choose_session_model(ctx, real_stream_id, full_model_name):
 1. 文生图预设不绑定图片；图生图预设不可勾选跨模式标记。
 2. 图生图预设总开关默认关闭，关闭时图生图不自动套用任何预设；显式要求套用则拒绝。总开关不影响图生图能力和独立自我参考。
 3. 开启后，图生图使用图生图类型或已勾选兼容的文生图类型；一次只应用一条模板。
-4. 显式选择优先；否则匹配当前模式允许的 tag，再使用模式默认项。图生图默认项未设置时，才考虑已勾选兼容的默认文生图预设。配置的默认项无效时明确报错。
+4. 显式名称优先。自动匹配先看原始请求，再看绘图描述，按命中 tag 数量、匹配字数和列表顺序依次选择，重叠短词不重复计算。无命中时取当前模式的默认预设。未设图生图默认值时，才考虑已勾选兼容的默认文生图预设。配置的默认项无效时明确报错。
 5. 不会仅为套默认图生图预设而向纯文生图加入图片。图生图需要真实源图；显式图生图预设可以提供自己的关联图。
 6. 关联图可在工作台或通过 drawpic_reference_update 上传。自我图库 ID 不能当作预设资产使用；描绘自身使用 self_reference 选项，并遵循自身开关。
 7. 未确认就创建/改变多图配置返回 `MULTI_REFERENCE_CONFIRMATION_REQUIRED`。可在工作台确认，也可由外部插件先通过 dialog 确认，再传 confirm_multi_reference=true 保存；回执未知先 get/list 核对，不自动重试写入。
@@ -713,7 +716,9 @@ async def resume_drawing(ctx, saved, wait_seconds=120):
 | --- | --- |
 | `INVALID_REQUEST` | 类型、长度、预设名称/模式等参数不合法；修正输入 |
 | `REFERENCE_NOT_FOUND` | 参考图不存在或原图文件缺失；读取图库核对 |
-| `REFERENCE_REVISION_CONFLICT` / `CONFIG_REVISION_CONFLICT` | 图库/配置修订号过期；重新读取并确认修改，不无条件重试写入 |
+| `REFERENCE_UNAVAILABLE` | 参考图文件无法读取或内容已损坏，检查文件权限或按原 ID 替换图片 |
+| `REFERENCE_REVISION_CONFLICT` / `CONFIG_REVISION_CONFLICT` | 图库、配置修订号过期，或提交等待期间配置发生变化。重新读取并确认后再发起操作 |
+| `CONFIG_REFRESH_PENDING` | 已保存的设置尚未生效，新的绘图请求未受理。等待刷新完成，持续出现时重新加载插件。已受理任务可在权限允许时按原编号查询 |
 | `REFERENCE_VERSION_CONFLICT` | 下载期间图片已替换；明确选择新版本后重新开始下载，不混合分块 |
 | `PERMISSION_DENIED` | 联动开关或会话名单拒绝；不绕过、不切换会话重发 |
 | `CONCURRENCY_LIMIT` | 当前 4 个任务名额已用完；明确未受理时可由用户稍后重新发起 |
@@ -730,6 +735,7 @@ async def resume_drawing(ctx, saved, wait_seconds=120):
 | `REFERENCE_LIMIT_EXCEEDED` / `MATERIAL_LIMIT_EXCEEDED` | 图数或体积超限；减少输入 |
 | `SOURCE_IMAGE_REQUIRED` / `TASK_MODE_CONFLICT` | 缺少真实图或新参考请求与显式模式冲突 |
 | `MODERATION_REJECTED` | 提示词/图片审核拒绝，停止任务 |
+| `REVIEW_TIMEOUT` / `REVIEW_FAILED` | 审核超时或未取得有效审核结论。图片审核阶段可能已产生费用，不投递、不重新生图 |
 | `PROMPT_REWRITE_TIMEOUT` / `PROMPT_REWRITE_FAILED` | 英文改写超时或失败，本次尝试未向绘图平台提交。检查改写模型、超时和输出上限 |
 | `UPSTREAM_UNCONFIRMED` / `RESTART_UNCONFIRMED` | 远端受理结果未知或重启中断；核对提供商/聊天记录，禁止自动重画 |
 | `UPSTREAM_UNREACHABLE` / `UPSTREAM_REJECTED` | 明确连接不可达或提供商拒绝；读取具体 retry 字段 |
@@ -741,7 +747,7 @@ async def resume_drawing(ctx, saved, wait_seconds=120):
 
 ## 权限与资源边界
 
-- 联动总开关位于“插件设置 → 运行设置”，默认开启。关闭后全部公开 API 拒绝；统一返回 `PERMISSION_DENIED`；工作台私有接口与聊天入口独立。已受理任务继续执行，不据此重提。
+- 联动总开关位于“插件设置 → 运行设置”，默认开启。关闭联动一经保存，全部公开 API 均返回 `PERMISSION_DENIED`。排队等待修改图库、预设和偏好时会再次核对权限。工作台私有接口与聊天入口独立。已受理任务继续执行，不据此重提。
 - 指定 stream_id 的提交与偏好操作依据宿主真实身份检查群聊/私聊名单。参考搜索的聊天来源额外要求真实会话；调用方参数不能覆盖该身份。调用插件仍负责自己的用户授权，接口不提供跨插件的用户鉴权系统。
 - 没有 stream_id 时只生成并保留结果，不扣聊天额度、不自动发送；有 stream_id 时沿用会话权限和额度，调用方不要重复发送同一结果。
 - 管理员可以单独开启成功投递生成图同步到 MaiSaka 历史。`delivery.status="sent"` 只确认消息投递，不确认视觉上下文已读取图片；同步失败不构成重发理由。

@@ -38,7 +38,7 @@ def test_every_public_api_through_sdk_and_real_local_http(make_plugin, monkeypat
                 await request.read()
                 uploaded = []
             requests.append((request.path, uploaded))
-            return web.json_response({"data": [{"b64_json": base64.b64encode(image_bytes()).decode("ascii")}]})
+            return web.json_response({"data": [{"b64_json": base64.b64encode(image_bytes("navy")).decode("ascii")}]})
 
         app = web.Application(client_max_size=10 * 1024 * 1024)
         app.router.add_route("*", "/{path:.*}", respond)
@@ -85,11 +85,11 @@ def test_every_public_api_through_sdk_and_real_local_http(make_plugin, monkeypat
             await client.set_reference_settings(revision=settings["revision"], default_image_edit_preset="海边预设")
             handle = await client.draw("画海边", reference_id=scene_id, style="none", request_id="simple-http-api-01")
             simple = await client.wait(handle, wait_seconds=10)
-            assert simple.status == "completed" and simple.images[0].data == image_bytes()
+            assert simple.status == "completed" and simple.images[0].data == image_bytes("navy")
             advanced = await client.generate("画麦麦在海边", task_type="edit_image", style="none", request_id="advanced-http-api-01",
                 reference_options={"self_reference": "required", "self_reference_ids": [own_id],
                                    "reference_ids": [scene_id], "multi_reference_confirmed": True}, wait_seconds=10)
-            assert advanced.status == "completed" and advanced.images[0].data == image_bytes()
+            assert advanced.status == "completed" and advanced.images[0].data == image_bytes("navy")
             plain = await client.draw("画猫", request_id="plain-http-api-001")
             assert (await client.wait(plain, wait_seconds=10)).status == "completed"
             preset_only = await client.draw("画海边", style="海边预设", request_id="preset-http-api-01")
@@ -345,5 +345,68 @@ def test_every_public_api_obeys_integration_switch(make_plugin, endpoint):
             assert plugin._task_store.get_task_count() == 0
         finally:
             await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+def test_public_request_rejection_does_not_echo_invalid_id_or_expose_validation_input(make_plugin):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            for submit in (plugin.drawpic_draw, plugin.drawpic_submit):
+                for value in ("FAKE_PRIVATE KEY", {"FAKE_PRIVATE": 42}, "FAKE_PRIVATE" * 20):
+                    result = await submit(prompt="fixture", request_id=value)
+                    assert result["accepted"] is False and result["request_id"] == ""
+                    assert result["error"]["code"] == "INVALID_REQUEST" and "FAKE_PRIVATE" not in str(result)
+            invalid = await plugin.drawpic_submit(
+                prompt="fixture", request_id="test-valid-id", reference_options={"material_sources": ["FAKE_PRIVATE"]},
+            )
+            assert invalid["request_id"] == "test-valid-id" and "FAKE_PRIVATE" not in str(invalid)
+            assert "material_sources" in invalid["error"]["message"]
+            for params in (dict(page=True), dict(status=[]), dict(search=3), dict(unrecognized=True)):
+                result = await plugin.drawpic_tasks(**params)
+                assert result["error"]["code"] == "INVALID_REQUEST"
+                assert result["items"] == [] and result["total"] == 0 and "task_id" not in result
+            plugin.config.general.integration_api_enabled = False
+            disabled = await plugin.drawpic_draw(unrecognized=True)
+            assert disabled["error"]["code"] == "PERMISSION_DENIED"
+            assert not plugin._task_store.get_task_count()
+        finally:
+            await plugin.on_unload()
+
+    asyncio.run(run())
+
+
+def test_workspace_and_client_cannot_remove_assets_after_an_external_preset_edit(make_plugin):
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            client = DrawingClient(LocalAPI(plugin))
+            result = await client.save_reference({"name": "保护图片", "kind": "preset"}, revision=0, image=image_bytes())
+            key = result["asset_id"]
+            config = plugin._platform_store.settings.path
+            payload = json.loads(config.read_text(encoding="utf-8"))
+            payload["settings"]["style"]["presets"] = [
+                {"name": "隔离项", "reference_bindings": [{"asset_id": key, "role": "unknown"}]},
+            ]
+            config.write_text(json.dumps(payload), encoding="utf-8")
+            reply = await plugin.workspace_reference_update("delete", result["revision"], json.dumps({"asset_id": key}))
+            assert "外部修改" in reply["__workspace_error__"]
+            assert (await client.reference(key))["asset"]["name"] == "保护图片"
+        finally:
+            await plugin.on_unload()
+        recovered = make_plugin()
+        await recovered.on_load()
+        try:
+            assert (await recovered.workspace_bootstrap())["configuration_warnings"]
+            reply = await recovered.workspace_reference_update("delete", result["revision"], json.dumps({"asset_id": key}))
+            assert "无效预设" in reply["__workspace_error__"]
+            client = DrawingClient(LocalAPI(recovered))
+            assert (await client.reference(key))["asset"]["name"] == "保护图片"
+            assert (await client.reference_preview(key))["data_url"].startswith("data:image/")
+        finally:
+            await recovered.on_unload()
 
     asyncio.run(run())

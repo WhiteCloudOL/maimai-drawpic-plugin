@@ -4,7 +4,7 @@
 """有界等待的正式客户端，所有路径共用 submit/task/image 幂等任务协议。"""
 
 from pathlib import Path
-from typing import Any, Dict, Optional, Union, Unpack
+from typing import Any, Dict, Mapping, Optional, Union, Unpack
 from uuid import uuid4
 import asyncio
 import math
@@ -26,9 +26,9 @@ class DrawingClient:
         max_image_bytes: int = 64 * 1024 * 1024,
         max_result_bytes: int = 128 * 1024 * 1024,
     ) -> None:
-        if not math.isfinite(rpc_timeout) or not 0 < rpc_timeout <= 30:
+        if type(rpc_timeout) not in (int, float) or not math.isfinite(rpc_timeout) or not 0 < rpc_timeout <= 30:
             raise ValueError("rpc_timeout 应为 0～30 秒（不含 0）")
-        if not math.isfinite(poll_interval) or not 0 < poll_interval <= 60:
+        if type(poll_interval) not in (int, float) or not math.isfinite(poll_interval) or not 0 < poll_interval <= 60:
             raise ValueError("poll_interval 应为 0～60 秒（不含 0）")
         if (
             type(max_image_bytes) is not int
@@ -45,7 +45,7 @@ class DrawingClient:
 
     @staticmethod
     def _budget(seconds: float) -> float:
-        if not math.isfinite(seconds) or not 0 < seconds <= 3600:
+        if type(seconds) not in (int, float) or not math.isfinite(seconds) or not 0 < seconds <= 3600:
             raise ValueError("等待预算必须为有限的 0～3600 秒（不含 0）")
         return seconds
 
@@ -57,8 +57,10 @@ class DrawingClient:
         unknown = kwargs.keys() - DrawingRequest.__annotations__.keys()
         if unknown:
             raise ValueError("未知绘图参数：" + ", ".join(sorted(unknown)))
-        if kwargs.get("source_images") is not None:
-            kwargs["source_images"] = await asyncio.to_thread(encode_sources, kwargs["source_images"])
+        sources = kwargs.get("source_images")
+        if sources is not None:
+            fields = {key: value for key, value in kwargs.items() if key != "source_images"}
+            kwargs["source_images"] = await asyncio.to_thread(encode_sources, sources, {"prompt": prompt, **fields})
         if "reference_options" in kwargs:
             reference_options = kwargs["reference_options"]
             if not isinstance(reference_options, dict):
@@ -76,11 +78,13 @@ class DrawingClient:
             kwargs["source_image"] = (await asyncio.to_thread(encode_sources, [kwargs["source_image"]]))[0]
         return await self._submit("draw", prompt, request_id, kwargs)
 
-    async def _submit(self, endpoint: str, prompt: str, request_id: str, kwargs: Dict[str, Any]) -> TaskHandle:
+    async def _submit(self, endpoint: str, prompt: str, request_id: str, kwargs: Mapping[str, Any]) -> TaskHandle:
         task_id = None
         try:
             result = await self.rpc.call(endpoint, prompt=prompt, request_id=request_id, **kwargs)
             # 回执不完整时无法证明未受理，保留原幂等键供调用方恢复。
+            if "request_id" in result and result["request_id"] != request_id:
+                raise DrawingTransportError("提交回执与原请求键不一致")
             if result.get("accepted") is True:
                 if isinstance(result.get("task_id"), str) and result["task_id"]:
                     task_id = result["task_id"]
@@ -89,7 +93,6 @@ class DrawingClient:
                     or not isinstance(result.get("status"), str)
                     or result["status"] not in TASK_STATUSES
                     or type(result.get("reused")) is not bool
-                    or "request_id" in result and result["request_id"] != request_id
                 ):
                     raise DrawingTransportError("提交回执缺少任务信息")
             elif result.get("accepted") is not False:
@@ -326,10 +329,17 @@ class DrawingClient:
         raw = await self.read_image(task_id, index)
         return await asyncio.to_thread(save_bytes, Path(destination), raw, overwrite)
 
-    async def _wait(self, handle: TaskHandle, result: DrawingResult, read_images: bool) -> DrawingResult:
+    async def _wait(
+        self, handle: TaskHandle, result: DrawingResult, read_images: bool,
+        first_snapshot: Optional[Dict[str, Any]] = None,
+    ) -> DrawingResult:
+        task_id = handle.task_id
+        if task_id is None:
+            return result
         while True:
             try:
-                snapshot = await self.task(handle.task_id)
+                snapshot = first_snapshot if first_snapshot is not None else await self.task(task_id)
+                first_snapshot = None
             except DrawingTransportError:
                 # 只重试只读查询，外层总预算负责结束等待。
                 result.error = DrawingError(
@@ -341,6 +351,8 @@ class DrawingClient:
             except DrawingError as exc:
                 exc.request_id = result.request_id or exc.request_id
                 raise
+            if result.request_id and snapshot.get("request_id") and snapshot["request_id"] != result.request_id:
+                raise DrawingTransportError("任务快照与原请求键不一致", task_id=task_id, request_id=result.request_id)
             self._apply_snapshot(result, snapshot)
             if result.status not in {"pending", "running"}:
                 if read_images and result.image_references:
@@ -356,7 +368,7 @@ class DrawingClient:
                         return result
                     for image in result.image_references:
                         try:
-                            raw = await self.read_image(handle.task_id, image["index"])
+                            raw = await self.read_image(task_id, image["index"])
                             if len(raw) != image["size"]:
                                 raise DrawingTransportError("图片大小与任务引用不一致", task_id=handle.task_id)
                         except DrawingError as exc:
@@ -449,8 +461,8 @@ class DrawingClient:
         try:
             async with asyncio.timeout(budget):
                 snapshot = await self.request(request_id)
-                self._apply_snapshot(result, snapshot)
-                return await self._wait(TaskHandle(result.task_id, request_id, result.status), result, read_images)
+                handle = TaskHandle(snapshot["task_id"], request_id, snapshot["status"])
+                return await self._wait(handle, result, read_images, first_snapshot=snapshot)
         except DrawingError as exc:
             if exc.code != "REQUEST_NOT_FOUND":
                 raise

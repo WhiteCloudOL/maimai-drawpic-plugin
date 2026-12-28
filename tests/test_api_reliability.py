@@ -2,6 +2,7 @@
 
 import asyncio
 from copy import deepcopy
+from unittest.mock import Mock
 
 import pytest
 
@@ -127,8 +128,8 @@ def test_api_delivery_unknown_overrides_confirmed_partial_count(make_plugin, mon
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("cache_available", [True, False])
-def test_all_approved_images_delivered_are_sent_even_if_cache_fails(make_plugin, monkeypatch, cache_available):
+@pytest.mark.parametrize("cache", ["ok", "capacity", "disk"])
+def test_all_approved_images_delivered_are_sent_even_if_cache_fails(make_plugin, monkeypatch, cache):
     async def run():
         plugin = make_plugin()
         await plugin.on_load()
@@ -150,8 +151,10 @@ def test_all_approved_images_delivered_are_sent_even_if_cache_fails(make_plugin,
             monkeypatch.setattr(service, "_run_image_request_attempt", generate)
             monkeypatch.setattr(service, "filter_reviewed_images", review)
             monkeypatch.setattr(service.stream_service, "send_generated_images_with_fallback", deliver)
-            if not cache_available:
+            if cache == "capacity":
                 plugin._result_store.retention.RESULT_MAX_BYTES = 1
+            elif cache == "disk":
+                monkeypatch.setattr(plugin._result_store, "save", Mock(side_effect=OSError(28, "no space")))
             receipt = await service.start_background_image_request(
                 prompt="cat", stream_id="fixture-stream", resolved_model=service.resolve_model_name(),
                 resolved_openai_mode="", provider_name="openai",
@@ -159,7 +162,9 @@ def test_all_approved_images_delivered_are_sent_even_if_cache_fails(make_plugin,
             await asyncio.gather(*tuple(service.background_tasks))
             state = await plugin.drawpic_task(receipt["task_id"])
             assert state["status"] == "completed" and state["generated_count"] == 2
-            assert state["result_count"] == int(cache_available) and len(delivered) == 1
+            assert state["result_count"] == int(cache == "ok") and len(delivered) == 1
+            if cache == "disk":
+                assert "写入失败" in state["message"] and state["error"]["code"] == "RESULT_UNAVAILABLE"
             assert state["delivery"] == {"requested": True, "status": "sent", "sent_count": 1}
             saved = module("infrastructure.storage.tasks").DrawTaskStore(plugin._task_store.path)
             saved.load()
@@ -346,5 +351,78 @@ def test_image_reference_size_mismatch_is_unavailable_with_handles(monkeypatch):
         assert result.status == "completed" and result.generation_completed and not result.images
         assert result.error.code == "RESULT_UNAVAILABLE" and not result.error.retry_submit
         assert (result.error.task_id, result.error.request_id) == (TASK_ID, REQUEST_ID)
+
+    asyncio.run(run())
+
+
+def test_request_size_is_checked_before_rpc_without_unknown_receipt(monkeypatch):
+    from maimai_drawing_client import images
+
+    async def run():
+        api = ReplyAPI({"accepted": True, "task_id": TASK_ID, "status": "pending", "reused": False})
+        client = DrawingClient(api)
+        assert images.RPC_BODY_BYTES == 32 * 1024 * 1024 - 64 * 1024
+        # 同时包含 bytes、Base64 和多字节文本，分别满足单项限制也可能超过一帧。
+        metadata = '{"prompt":"猫","style":"水彩"}'
+        monkeypatch.setattr(images, "RPC_BODY_BYTES", len(metadata.encode("utf-8")) + 8)
+        await client.submit("猫", style="水彩", source_images=[b"xyz", "eHl6"])
+        assert api.calls[0][1]["source_images"] == ["eHl6", "eHl6"]
+        for prompt, sources in [("猫猫", [b"xyz", "eHl6"]), ("猫", [b"xyzw", "eHl6"])]:
+            with pytest.raises(ValueError, match="32 MiB"):
+                await client.submit(prompt, style="水彩", source_images=sources)
+        assert len(api.calls) == 1
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("sent_before_limit", [0, 1])
+def test_known_send_limit_preserves_cached_images_and_prior_receipts(make_plugin, monkeypatch, sent_before_limit):
+    from io import BytesIO
+    from PIL import Image
+    from unittest.mock import AsyncMock
+
+    async def run():
+        plugin = make_plugin()
+        await plugin.on_load()
+        try:
+            service = plugin._require_draw_service()
+            stream = "fixture-stream"
+            small = image_bytes()
+            with BytesIO() as output:
+                Image.new("RGB", (1024, 1024), "red").save(output, "PNG")
+                large = output.getvalue()
+            limits = module("infrastructure.media.images")
+            assert limits.RPC_BODY_BYTES == 32 * 1024 * 1024 - 64 * 1024
+            monkeypatch.setattr(limits, "RPC_BODY_BYTES", 4 * ((len(small) + 2) // 3) + len(stream))
+            assert limits.rpc_image_fits(small, stream) and not limits.rpc_image_fits(large, stream)
+            generate = AsyncMock(return_value=[small] * sent_before_limit + [large])
+            send, failure, success = AsyncMock(return_value=True), Mock(), Mock()
+            monkeypatch.setattr(service, "_run_image_request_attempt", generate)
+            monkeypatch.setattr(service.stream_service, "resolve_live_stream_id", AsyncMock(return_value=stream))
+            monkeypatch.setattr(plugin.ctx.send, "image", send)
+            receipt = await service.start_background_image_request(
+                prompt="cat", stream_id=stream, resolved_model=service.resolve_model_name(),
+                resolved_openai_mode="", provider_name="openai",
+                on_task_successful=success, on_task_unsuccessful=failure,
+            )
+            await asyncio.gather(*tuple(service.background_tasks))
+            state = await plugin.drawpic_task(receipt["task_id"])
+            assert state["generation_completed"] and state["results_readable"]
+            assert state["delivery"] == {
+                "requested": True, "status": "partial" if sent_before_limit else "failed",
+                "sent_count": sent_before_limit,
+            }
+            assert send.await_count == sent_before_limit and generate.await_count == 1
+            if sent_before_limit:
+                failure.assert_not_called()
+                success.assert_called_once()
+                assert state["status"] == "completed"
+            else:
+                success.assert_not_called()
+                failure.assert_called_once()
+                assert failure.call_args.args[1] == "delivery_failed"
+                assert state["error"]["code"] == "DELIVERY_FAILED"
+        finally:
+            await plugin.on_unload()
 
     asyncio.run(run())

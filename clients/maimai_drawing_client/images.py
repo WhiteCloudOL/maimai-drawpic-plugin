@@ -3,12 +3,13 @@
 
 """严格校验分块协议，保存路径由调用插件明确提供。"""
 
-from pathlib import Path
 from hashlib import sha256
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Union
 import asyncio
 import base64
 import binascii
+import json
 import os
 import tempfile
 
@@ -16,21 +17,31 @@ from .models import DrawingError, DrawingTransportError
 from .transport import DrawingRPC
 
 
-def encode_sources(images: Sequence[Union[str, bytes]]) -> List[str]:
+# 与 MaiBot 1.5 媒体接口一致，32 MiB 帧内给 RPC 消息头和参数封装预留 64 KiB。
+RPC_BODY_BYTES = 32 * 1024 * 1024 - 64 * 1024
+
+
+def encode_sources(images: Sequence[Union[str, bytes]], fields: Optional[Dict[str, Any]] = None) -> List[str]:
     """只负责有界编码；真实图片内容继续交由服务端统一验证。"""
     if not isinstance(images, (list, tuple)) or len(images) > 8:
         raise ValueError("source_images 应为最多 8 张图片的列表或元组")
+    remaining = RPC_BODY_BYTES
+    if fields:
+        remaining -= len(json.dumps(fields, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
     result = []
     for image in images:
         if isinstance(image, bytes):
-            if not image or 4 * ((len(image) + 2) // 3) > 8 * 1024 * 1024:
-                raise ValueError("单张源图编码后应为 1～8 MiB，图片 bytes 过大或为空")
-            encoded = base64.b64encode(image).decode("ascii")
-        elif isinstance(image, str) and image and len(image) <= 8 * 1024 * 1024:
-            encoded = image
+            size = 4 * ((len(image) + 2) // 3)
+            if not size or size > 8 * 1024 * 1024:
+                raise ValueError("单张源图编码后不能超过 8 MiB，图片不能为空")
+        elif isinstance(image, str) and image and image.isascii() and len(image) <= 8 * 1024 * 1024:
+            size = len(image)
         else:
             raise ValueError("源图应为非空图片 bytes 或不超过 8 MiB 的 Base64 文本")
-        result.append(encoded)
+        remaining -= size
+        if remaining < 0:
+            raise ValueError("源图和参数合计超出 MaiBot 32 MiB 消息限制，请缩小图片或减少数量")
+        result.append(base64.b64encode(image).decode("ascii") if isinstance(image, bytes) else image)
     return result
 
 
@@ -58,12 +69,19 @@ async def read_chunks(rpc: DrawingRPC, endpoint: str, arguments: Dict[str, Any],
                 if attempt == 2:
                     raise
                 await asyncio.sleep(0.5)
+        if response is None:
+            raise DrawingTransportError("未收到图片分块", task_id=task_id)
         if response.get("error") is not None:
             request_id = response.get("request_id", "")
             if not isinstance(request_id, str):
                 raise DrawingTransportError("图片响应请求键格式无效", task_id=task_id)
             raise DrawingError(response["error"], task_id=task_id, request_id=request_id)
         try:
+            for field in ("task_id", "index", "asset_id"):
+                if field in arguments and field in response and (
+                    response[field] != arguments[field] or type(response[field]) is not type(arguments[field])
+                ):
+                    raise ValueError("图片分块与请求对象不一致")
             if "asset_version" in arguments and response.get("version") != arguments["asset_version"]:
                 raise ValueError("参考图片版本改变")
             size = response["size"]
@@ -74,6 +92,9 @@ async def read_chunks(rpc: DrawingRPC, endpoint: str, arguments: Dict[str, Any],
                     {"code": "RESULT_TOO_LARGE", "message": "图片超过客户端单张容量限制；可调高限制后读取原任务"},
                     task_id=task_id,
                 )
+            # 宿主通常按 192 KiB 返回，允许短块，但不能让异常服务无限细分读取。
+            if len(chunks) >= 32 + 2 * ((size + 192 * 1024 - 1) // (192 * 1024)):
+                raise ValueError("图片分块数量异常")
             identity = (size, response["mime"], response["filename"])
             if expected is not None and identity != expected:
                 raise ValueError("图片分块来源或大小改变")

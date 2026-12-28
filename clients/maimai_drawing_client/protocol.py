@@ -3,7 +3,7 @@
 
 """只校验客户端依赖的任务字段；允许服务器增加额外诊断字段。"""
 
-from typing import Any, Dict
+from typing import Any, Dict, NoReturn
 import re
 
 from .models import DrawingError, DrawingTransportError, validate_error
@@ -32,7 +32,7 @@ def validate_task(result: Dict[str, Any], task_id: str) -> None:
         # 缺少 task_id 本身不证明业务拒绝，必须先验证明确的错误回执。
         raise DrawingError(result.get("error"), task_id=task_id, request_id=request_id)
 
-    def invalid(message: str) -> None:
+    def invalid(message: str) -> NoReturn:
         raise DrawingTransportError(message, task_id=task_id, request_id=request_id)
 
     if (
