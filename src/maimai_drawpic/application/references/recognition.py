@@ -1,9 +1,9 @@
 """有界、无状态的主体与候选识别。"""
 
 from io import BytesIO
-from PIL import Image, ImageOps
+from PIL import Image, ImageDraw, ImageOps
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from typing import Any, Dict, List, Literal, Optional, Tuple
+from typing import Any, Callable, Dict, List, Literal, Optional, Tuple
 import asyncio
 import base64
 import json
@@ -14,7 +14,7 @@ from ...domain.references import ReferenceImage, normalize_tag
 from ...domain.task_errors import TaskRequestError
 from ...infrastructure.http import sanitize_provider_text
 from ...infrastructure.media.images import check_image_dimensions
-from ..llm import generate_with_deadline, resolve_llm_route
+from ..llm import generate_with_deadline, llm_output_issue, resolve_llm_route
 from .prompts import PROMPTS
 
 
@@ -22,23 +22,60 @@ class CandidateRecognitionError(TaskRequestError):
     """单张图片无法解码或模型未给出明确判断，不能当成匹配成功。"""
 
 
+def _comparison_preview(images: List[ReferenceImage]) -> ReferenceImage:
+    """一行最多三个带编号的预览，单图视觉模型也能比较。原图只在选择后传给绘图平台。"""
+    width = 1024 // len(images)
+    sheet = Image.new("RGB", (width * len(images), 512), "#eeeeee")
+    for index, candidate in enumerate(images):
+        with Image.open(BytesIO(candidate.raw)) as image:
+            check_image_dimensions(image)
+            # 相机照片可能需要旋转 90 度。先按长边降采样，再按显示方向限制在自己的编号列内。
+            image.thumbnail((462, 462), Image.Resampling.LANCZOS)
+            preview = ImageOps.exif_transpose(image).convert("RGBA")
+            preview.thumbnail((width - 8, 462), Image.Resampling.LANCZOS)
+            left = index * width
+            sheet.paste(preview, (left + (width - preview.width) // 2, (464 - preview.height) // 2), preview)
+            label = Image.new("RGB", (18, 14), "black")
+            ImageDraw.Draw(label).text((6, 1), str(index + 1), fill="white")
+            sheet.paste(label.resize((54, 42), Image.Resampling.NEAREST), (left + (width - 54) // 2, 466))
+    output = BytesIO()
+    sheet.save(output, format="JPEG", quality=92)
+    return ReferenceImage(output.getvalue(), "comparison")
+
+
 def _visual_input(raw: bytes) -> Dict[str, str]:
     with Image.open(BytesIO(raw)) as image:
         check_image_dimensions(image)
         image.load()
         fmt = image.format
-        if fmt not in {"PNG", "JPEG"} or max(image.size) > 1024 or len(raw) > 1536 * 1024:
+        # 视觉模型只需画面，移除可能携带位置、作者或工作流的附加信息。
+        metadata = image.info.keys() - {"jfif", "jfif_version", "jfif_unit", "jfif_density", "dpi", "transparency"}
+        if fmt not in {"PNG", "JPEG"} or max(image.size) > 1024 or len(raw) > 1536 * 1024 or metadata:
             preview = ImageOps.exif_transpose(image)
-            preview.thumbnail((1024, 1024), Image.LANCZOS)
+            preview.thumbnail((1024, 1024), Image.Resampling.LANCZOS)
             output = BytesIO()
             if "A" in preview.getbands() or "transparency" in preview.info:
-                preview.convert("RGBA").save(output, "PNG")
+                clean = preview.convert("RGBA")
+                clean.info.clear()
+                clean.save(output, "PNG")
                 fmt = "PNG"
             else:
-                preview.convert("RGB").save(output, "JPEG", quality=90)
+                clean = preview.convert("RGB")
+                clean.info.clear()
+                clean.save(output, "JPEG", quality=90)
                 fmt = "JPEG"
             raw = output.getvalue()
     return {"type": "image", "image_format": fmt.lower(), "image_base64": base64.b64encode(raw).decode("ascii")}
+
+
+def _contains_entity(text: str, entity: str) -> bool:
+    """允许间距差异，英文名称、数字型号不能只是另一个词的片段。"""
+    compact = "".join(normalize_tag(entity).split())
+    if not compact:
+        return False
+    start = r"(?<![a-z0-9])" if compact[0].isascii() and compact[0].isalnum() else ""
+    end = r"(?![a-z0-9])" if compact[-1].isascii() and compact[-1].isalnum() else ""
+    return bool(re.search(start + r"\s*".join(map(re.escape, compact)) + end, normalize_tag(text)))
 
 
 def _unique_fields(pairs: List[Tuple[str, Any]]) -> Dict[str, Any]:
@@ -66,12 +103,14 @@ class MaterialNeeds(BaseModel):
 
 class ReferenceRecognizer:
     def __init__(self, ctx: Any, model: str = "vlm", *, vision_timeout_seconds: int = DEFAULT_MATERIAL_VISION_TIMEOUT_SECONDS,
-                 vision_attempts: int = DEFAULT_MATERIAL_VISION_ATTEMPTS, task_id: str = "") -> None:
+                 vision_attempts: int = DEFAULT_MATERIAL_VISION_ATTEMPTS, task_id: str = "",
+                 check_access: Optional[Callable[[], None]] = None) -> None:
         self.ctx = ctx
         self.model = model
         self.vision_timeout_seconds = vision_timeout_seconds
         self.vision_attempts = vision_attempts
         self.task_id = task_id
+        self.check_access = check_access
 
     async def _json(self, prompt: str, image: Optional[ReferenceImage] = None) -> Dict[str, Any]:
         messages: Any = prompt
@@ -87,9 +126,12 @@ class ReferenceRecognizer:
         attempts = self.vision_attempts if image is not None else min(2, self.vision_attempts)
         stage = "候选图视觉识别" if image is not None else "参考素材识别模型"
         for attempt in range(1, attempts + 1):
+            # 解码缩图和重试退避期间，用户都可能关闭来源。不要把权限错误当成模型故障。
+            if self.check_access is not None:
+                self.check_access()
             try:
                 response = await generate_with_deadline(
-                    self.ctx, messages, **route, temperature=0.0, max_tokens=900, timeout_seconds=timeout,
+                    self.ctx, messages, **route, temperature=0.0, max_tokens=2048, timeout_seconds=timeout,
                 )
             except (TimeoutError, ConnectionError) as exc:
                 reason = "调用超时" if isinstance(exc, TimeoutError) else "连接中断"
@@ -120,6 +162,10 @@ class ReferenceRecognizer:
                 detail = "宿主未提供错误原因"
             raise TaskRequestError("REFERENCE_RECOGNITION_FAILED", f"参考素材识别模型调用失败：{sanitize_provider_text(detail.strip())}")
 
+        issue = llm_output_issue(response, max_tokens=2048)
+        if issue:
+            reason = {"truncated": "返回内容被截断", "refused": "拒绝识别", "invalid": "返回状态异常"}[issue]
+            raise TaskRequestError("REFERENCE_RECOGNITION_FAILED", f"{stage}{reason}，未采用未确认的参考图")
         body = response.get("response")
         error = CandidateRecognitionError if image is not None else TaskRequestError
         if not isinstance(body, str) or not body.strip():
@@ -144,21 +190,60 @@ class ReferenceRecognizer:
 
     async def needs(self, request: str, *, source_count: int = 0) -> MaterialNeeds:
         value = await self._json(PROMPTS["zh-CN"]["query_guidance"] + PROMPTS["zh-CN"]["needs"].format(request=request, source_count=source_count))
+        if isinstance(value.get("needs"), list):
+            for item in value["needs"]:
+                if not isinstance(item, dict):
+                    continue
+                # 模型有时只给出一份名称。只有原文确实包含它，才可复用为检索依据。
+                subject = item.get("subject")
+                mention = item.get("mention")
+                if isinstance(subject, str) and len(subject) <= 100 and not mention and _contains_entity(request, subject):
+                    item["mention"] = subject
+                if isinstance(item.get("mention"), str):
+                    if not item.get("query"):
+                        item["query"] = item["mention"]
+                    if not subject:
+                        item["subject"] = item["mention"]
         try:
             result = MaterialNeeds.model_validate(value)
-        except ValidationError as exc:
-            raise TaskRequestError("REFERENCE_RECOGNITION_FAILED", "素材需求识别返回了无效结构") from exc
-        original = "".join(normalize_tag(request).split())
+        except ValidationError:
+            raise TaskRequestError("REFERENCE_RECOGNITION_FAILED", "素材需求识别返回了无效结构") from None
+        unique = {}
         for need in result.needs:
             mention = "".join(normalize_tag(need.mention).split())
-            if not mention or mention not in original:
-                raise TaskRequestError("REFERENCE_RECOGNITION_FAILED", "素材检索对象不在用户原始请求中")
-            if mention not in "".join(normalize_tag(need.query).split()):
+            if not _contains_entity(request, need.mention):
+                if len(need.subject) > 100 or not _contains_entity(request, need.subject):
+                    raise TaskRequestError("REFERENCE_RECOGNITION_FAILED", "素材检索对象不在用户原始请求中")
+                need.mention = need.subject
+                mention = "".join(normalize_tag(need.subject).split())
+            if not _contains_entity(need.query, need.mention):
                 # 模型可能将原话中的绰号替换成猜测的正式名。只用已核对的原词检索。
                 need.query = need.mention
                 if need.kind not in {"bot", "user"}:
                     need.subject = need.mention
+            if (need.kind not in {"bot", "user"} and not _contains_entity(need.subject, need.mention)
+                    and not _contains_entity(need.mention, need.subject)):
+                need.subject = need.mention
+            unique.setdefault((need.kind, need.role, mention), need)
+        result.needs = list(unique.values())
         return result
+
+    async def choose(self, images: List[ReferenceImage], need: MaterialNeed) -> Optional[ReferenceImage]:
+        """从一批独立的公开候选中选最匹配的一张。无匹配和无法解析分开处理。"""
+        if len(images) == 1:
+            return images[0] if await self.matches(images[0], need) else None
+        if not 2 <= len(images) <= 3:
+            raise ValueError("每次比较 1～3 张候选图")
+        try:
+            preview = await asyncio.to_thread(_comparison_preview, images)
+        except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+            raise CandidateRecognitionError("REFERENCE_RECOGNITION_FAILED", "候选图片预览无法解码") from None
+        prompt = PROMPTS["zh-CN"]["compare"].format(count=len(images), request=need.model_dump_json())
+        value = await self._json(prompt, preview)
+        index = value.get("index")
+        if set(value) != {"index"} or type(index) is not int or not 0 <= index <= len(images):
+            raise CandidateRecognitionError("REFERENCE_RECOGNITION_FAILED", "模型没有返回有效的候选图编号")
+        return images[index - 1] if index else None
 
     async def matches(self, image: ReferenceImage, need: MaterialNeed) -> bool:
         if image.description:

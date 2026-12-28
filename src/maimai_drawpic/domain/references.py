@@ -2,7 +2,7 @@
 
 from dataclasses import dataclass
 from pydantic import BaseModel, ConfigDict, Field, model_validator
-from typing import List, Literal
+from typing import List, Literal, Tuple
 import unicodedata
 
 
@@ -76,6 +76,7 @@ class ReferenceImage:
     version: str = ""
     note: str = ""
     description: str = ""
+    from_bot: bool = False
 
 
 @dataclass(frozen=True)
@@ -87,4 +88,6 @@ class PreparedRequest:
     task_type: str
     style: str
     strict_reference_inputs: bool = False
+    sources: Tuple[str, ...] = ()
+    optional_skipped: bool = False
 

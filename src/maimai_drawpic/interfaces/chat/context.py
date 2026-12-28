@@ -1,25 +1,40 @@
 """runtime/context.py 的插件组件。"""
 
 from collections.abc import Mapping
-from typing import Any, Dict, List
+from typing import Any, List, TYPE_CHECKING
 
 from ...domain.platform_identity import is_qq_identifier, is_qq_platform
+
+if TYPE_CHECKING:
+    from .....plugin import DrawpicPlugin
+
+
+def message_sender_id(message: Any) -> str:
+    """只读取真实消息结构里的发件人，群会话字段不能证明是哪位群友发图。"""
+    if not isinstance(message, Mapping):
+        return ""
+    info = message.get("message_info")
+    user = info.get("user_info") if isinstance(info, Mapping) else None
+    author = user.get("user_id") if isinstance(user, Mapping) else None
+    return str(author).strip() if type(author) in (str, int) else ""
 
 
 def user_request_from_segments(segments: List[Any]) -> str:
     """读取宿主原始消息段中的用户文本、语音转写和提及对象。"""
     parts: List[str] = []
+    has_text = False
     for segment in segments:
         if not isinstance(segment, dict):
             continue
         data = segment.get("data")
         if segment.get("type") in {"text", "voice"} and isinstance(data, str):
             parts.append(data)
+            has_text = has_text or bool(data.strip())
         elif segment.get("type") == "at" and isinstance(data, dict):
             name = data.get("target_user_cardname") or data.get("target_user_nickname") or data.get("target_user_id")
             if isinstance(name, str) and name.strip():
-                parts.append("@" + name.strip())
-    return "".join(parts).strip()
+                parts.append("@" + name.strip() + " ")
+    return "".join(parts).strip() if has_text else ""
 
 
 class ContextMixin:
@@ -37,24 +52,13 @@ class ContextMixin:
     def _build_image_lookup_stream_ids(*stream_ids: Any, message: Any = None) -> list[str]:
         """构建图片查询用的聊天流候选 ID。"""
 
-        lookup_stream_ids: list[str] = []
-
-        def _add(value: Any) -> None:
-            if isinstance(value, (list, tuple, set)):
-                for item in value:
-                    _add(item)
-                return
-            normalized_value = str(value or "").strip()
-            if normalized_value and normalized_value not in lookup_stream_ids:
-                lookup_stream_ids.append(normalized_value)
-
-        if isinstance(message, dict):
-            _add(message.get("session_id"))
-        for stream_id in stream_ids:
-            _add(stream_id)
-        if not lookup_stream_ids:
-            lookup_stream_ids.append("")
-        return lookup_stream_ids
+        current = str(message.get("session_id") or "").strip() if isinstance(message, dict) else ""
+        ids = {str(value).strip() for value in stream_ids if value and str(value).strip()}
+        if current:
+            ids.add(current)
+        if len(ids) > 1:
+            raise ValueError("引用图片与当前会话不一致")
+        return list(ids)
 
     @staticmethod
     def _extract_text_command_from_raw_message(message: Any) -> str:
@@ -87,7 +91,7 @@ class ContextMixin:
         return getattr(source, key, None)
 
     @classmethod
-    def _first_context_value(cls, source: Any, *keys: str) -> Any:
+    def _first_context_value(cls: "type[DrawpicPlugin]", source: Any, *keys: str) -> Any:
         """按顺序读取第一个非空上下文字段。"""
 
         for key in keys:
@@ -98,7 +102,7 @@ class ContextMixin:
 
     @classmethod
     def _select_runtime_user_id(
-        cls,
+        cls: "type[DrawpicPlugin]",
         *,
         platform: str,
         group_id: str,
@@ -116,7 +120,7 @@ class ContextMixin:
         return ""
 
     @classmethod
-    def _extract_message_context(cls, message: Any) -> dict[str, str]:
+    def _extract_message_context(cls: "type[DrawpicPlugin]", message: Any) -> dict[str, str]:
         """从 Hook 原始消息中提取命令处理需要的上下文字段。"""
 
         message_info = cls._read_context_value(message, "message_info")
@@ -135,7 +139,7 @@ class ContextMixin:
         }
 
     def _extract_runtime_context(
-        self,
+        self: "DrawpicPlugin",
         *,
         stream_id: str = "",
         kwargs: dict[str, Any] | None = None,
@@ -145,7 +149,7 @@ class ContextMixin:
         payload = kwargs or {}
         message = payload.get("message")
         message_context = self._extract_message_context(message) if message is not None else {}
-        normalized_platform = str(message_context.get("platform") or payload.get("platform") or "qq").strip() or "qq"
+        normalized_platform = str(self._first_context_value(message, "platform") or payload.get("platform") or "qq").strip() or "qq"
         normalized_stream_id = str(
             message_context.get("stream_id") or payload.get("stream_id") or payload.get("chat_id") or stream_id or ""
         ).strip()
@@ -158,19 +162,9 @@ class ContextMixin:
             user_id_candidates=[message_context_user_id, payload_user_id],
         )
         self.ctx.logger.debug(
-            "工具上下文提取: message_present=%s payload_stream_id=%s payload_user_id=%s payload_group_id=%s payload_platform=%s "
-            "候选user_id=[message_context=%s, payload=%s] 选中user_id=%s 最终stream_id=%s group_id=%s platform=%s",
-            message is not None,
-            payload.get("stream_id"),
-            payload_user_id,
-            payload.get("group_id"),
-            payload.get("platform"),
-            message_context_user_id,
-            payload_user_id,
-            normalized_user_id,
-            normalized_stream_id,
-            normalized_group_id,
-            normalized_platform,
+            "绘图会话上下文: platform=%s group=%s has_message=%s has_user=%s has_session=%s",
+            normalized_platform, bool(normalized_group_id), message is not None,
+            bool(normalized_user_id), bool(normalized_stream_id),
         )
         invalid_qq_user_id = (
             any(str(value or "").strip() for value in (message_context_user_id, payload_user_id))
@@ -180,11 +174,7 @@ class ContextMixin:
         )
         if invalid_qq_user_id and self._resolve_quota_config(normalized_group_id)[0]:
             self.ctx.logger.warning(
-                "绘图运行上下文收到无效 QQ 用户身份，将拒绝用于额度 stream_id=%s user_id=%s group_id=%s platform=%s",
-                normalized_stream_id,
-                message_context_user_id or payload_user_id or "",
-                normalized_group_id,
-                normalized_platform,
+                "绘图上下文未能识别 QQ 发起人，不使用管理员豁免: platform=%s", normalized_platform,
             )
         return {
             "stream_id": normalized_stream_id,
@@ -194,7 +184,7 @@ class ContextMixin:
         }
 
     def _extract_invocation_context(
-        self,
+        self: "DrawpicPlugin",
         *,
         kwargs: dict[str, Any] | None = None,
         llm_user_id: str = "",
@@ -229,7 +219,7 @@ class ContextMixin:
         return is_qq_platform(platform)
 
     @classmethod
-    def _normalize_runtime_user_id(cls, user_id: str, platform: str) -> str:
+    def _normalize_runtime_user_id(cls: "type[DrawpicPlugin]", user_id: str, platform: str) -> str:
         """清理运行期用户 ID，避免 QQ 昵称进入额度账本。"""
 
         normalized_user_id = user_id.strip()
@@ -241,7 +231,7 @@ class ContextMixin:
 
     @classmethod
     def _merge_resolved_runtime_context(
-        cls,
+        cls: "type[DrawpicPlugin]",
         live_context: dict[str, str],
         *,
         user_id: str,

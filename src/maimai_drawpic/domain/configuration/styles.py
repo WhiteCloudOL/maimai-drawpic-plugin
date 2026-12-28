@@ -22,7 +22,7 @@ class StylePresetConfig(PluginConfigBase):
     """单个全平台绘图风格的提示词模板。"""
 
     preset_type: Literal["text_to_image", "image_to_image"] = Field(default="text_to_image", description="文生图或图生图预设", json_schema_extra={"label": "预设类型"})
-    tags: List[str] = Field(default=[], max_length=32, description="用于自动匹配预设的关键词", json_schema_extra={"label": "预设 tag", "hint": "用于自动匹配，例如填写“水彩”，绘图描述包含“水彩”时可触发。命中 tag 更多的预设优先，同分按列表顺序；没有命中则使用默认预设。手动指定预设不受 tag 限制。"})
+    tags: List[str] = Field(default=[], max_length=32, description="用于自动匹配预设的关键词", json_schema_extra={"label": "预设 tag", "hint": "例如填“水彩”，画水彩时自动选用。先看命中数量，再看匹配词的长度，最后按列表顺序。未命中时使用默认预设。"})
     apply_to_image_edit: bool = Field(default=False, description="允许文生图文字预设同时用于图生图", json_schema_extra={"label": "同时应用到图生图"})
     reference_bindings: List[ReferenceBindingConfig] = Field(default=[], max_length=8, description="图生图预设的真实图片和用途", json_schema_extra={"label": "预设参考图片"})
     multi_reference_confirmed: bool = Field(default=False, description="已在 dialog 中核实当前预设多图配置", json_schema_extra={"label": "已确认多图参考"})
@@ -106,7 +106,7 @@ class StyleConfig(PluginConfigBase):
         description="未指定风格或使用“默认”风格名时自动套用的风格。留空表示保持普通绘图行为",
         json_schema_extra={
             "label": "默认文生图预设",
-            "hint": "仅在文生图中作为默认项；图生图须先开启预设功能，并在该条文生图预设勾选同时应用到图生图。留空不自动套用，显式选择不使用预设可跳过。",
+            "hint": "未匹配到风格时使用。图生图需先启用预设，再勾选“同时应用到图生图”。",
             "order": 0,
         },
     )

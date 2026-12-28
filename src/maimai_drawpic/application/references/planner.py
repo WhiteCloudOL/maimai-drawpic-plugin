@@ -1,6 +1,6 @@
 """只在宿主已开始的规划请求中追加绘图提醒。"""
 
-from copy import deepcopy
+from html import unescape
 from typing import Any, Dict, List, Optional
 import json
 import re
@@ -56,7 +56,7 @@ def _deferred_tools(items: List[Dict[str, Any]]) -> tuple[set[str], set[str]]:
 def drawing_reminder_items(
     items: List[Dict[str, Any]], tool_definitions: List[Dict[str, Any]], keywords: List[str], *, locale: str = "zh-CN",
     self_reference_enabled: bool = False, prompts: Optional[Dict[str, str]] = None,
-    enabled_sources: Optional[List[str]] = None,
+    enabled_sources: Optional[List[str]] = None, session_id: str = "",
 ) -> Optional[List[Dict[str, Any]]]:
     """检查最新真实发言；保持历史前缀不变，在即时提示尾部插入稳定内容。"""
     if not items or any(item["meta"]["item_id"] == REMINDER_ID for item in items):
@@ -75,13 +75,15 @@ def drawing_reminder_items(
         message = _MESSAGE.match(text)
         if message is None:
             continue
-        if 'is_self_message="true"' in message["attributes"]:
+        attributes = message["attributes"]
+        source = re.search(r'\bsession_id="([^"]*)"', attributes)
+        if 'is_self_message="true"' in attributes or (session_id and source and unescape(source[1]) != session_id):
             break
         latest = item
-        body = message["body"].casefold()
+        body = message["body"].rstrip().removesuffix("</message>").casefold()
         break
     trigger = (latest is not None and bool({"draw", "edit_image", "styled_draw"} & (visible | catalog | discovered))
-               and any(keyword.casefold() in body for keyword in keywords))
+               and any(keyword.strip() and keyword.strip().casefold() in body for keyword in keywords))
     parts: List[str] = []
     reminder_title, tool_title, discovery_note, material_note, self_disabled_note = _NOTICES[locale]
     if trigger:
@@ -111,7 +113,7 @@ def drawing_reminder_items(
         "meta": {**(latest or items[-1])["meta"], "item_id": REMINDER_ID, "logical_turn_id": None},
         "parts": [{"type": "text", "text": reminder_text}],
     }
-    result = deepcopy(items)
+    result = items.copy()
     # 保留宿主最终决策提示在末尾，新增内容不进入持久聊天历史。
     position = len(items)
     if items[-1]["item_type"] == "UserMessageItem" and items[-1] is not latest:

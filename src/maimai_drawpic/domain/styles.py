@@ -6,6 +6,7 @@ import re
 import unicodedata
 
 from .configuration.models import StyleConfig, StylePresetConfig
+from .matching import TagMatcher, select_tagged
 
 
 @dataclass(frozen=True, slots=True)
@@ -151,9 +152,30 @@ class StylePromptResolver:
             negative_prompt_template=preset.negative_prompt_template,
         )
 
-    def select_for_task(self, style_name: str, task_type: str, text: str = "") -> Optional[StylePresetConfig]:
-        """新入口按实际模式只选择一条预设；未传模式的历史 API 保持原文字风格语义。"""
-        from .references import normalize_tag
+    def _available(self, task_type: str) -> List[StylePresetConfig]:
+        if task_type == "draw":
+            return [p for p in self.config.presets if p.enabled and p.preset_type == "text_to_image"]
+        if not self.config.image_edit_presets_enabled:
+            return []
+        return [p for p in self.config.presets if p.enabled and (p.preset_type == "image_to_image" or p.apply_to_image_edit)]
+
+    def matched_preset(
+        self, task_type: str, text: str, *, context: str = "", allow_bound: bool = False,
+    ) -> Optional[StylePresetConfig]:
+        """聊天新图可由明确命中的带图预设提供首张图，默认图生图预设不触发模式切换。"""
+        available = self._available(task_type)
+        if allow_bound and task_type == "draw":
+            available.extend(p for p in self._available("edit_image") if p.reference_bindings)
+        # 用户可能按预设名称排除某个风格，即便该预设另有命中的同义标签。
+        original = TagMatcher(text or context)
+        available = [item for item in available if not original.match([item.name]).excluded]
+        index = select_tagged((p.tags for p in available), text, context=context)
+        return available[index] if index is not None else None
+
+    def select_for_task(
+        self, style_name: str, task_type: str, text: str = "", *, context: str = "",
+    ) -> Optional[StylePresetConfig]:
+        """按实际模式只选择一条预设；未传模式的历史 API 保持原文字风格语义。"""
 
         if task_type not in {"draw", "edit_image"}:
             raise ValueError("绘图预设任务模式无效")
@@ -166,21 +188,15 @@ class StylePromptResolver:
                 raise ValueError("图生图预设未启用")
             return None
 
-        def allowed(preset: StylePresetConfig) -> bool:
-            return preset.enabled and (preset.preset_type == "text_to_image" if task_type == "draw" else
-                                       preset.preset_type == "image_to_image" or preset.apply_to_image_edit)
-
         if not explicit:
-            matching = [(sum(normalize_tag(tag) in normalize_tag(text) for tag in preset.tags if tag.strip()), index, preset)
-                        for index, preset in enumerate(self.config.presets) if allowed(preset)]
-            matching.sort(key=lambda item: (-item[0], item[1], item[2].name))
-            if matching and matching[0][0]:
-                return matching[0][2]
+            matched = self.matched_preset(task_type, text, context=context)
+            if matched is not None:
+                return matched
             name = self.config.default_style if task_type == "draw" else self.config.default_image_edit_preset
             if task_type == "edit_image" and not name:
                 name = self.config.default_style
                 if name:
-                    defaults = [item for item in self.config.presets if item.name.casefold() == name.casefold()]
+                    defaults = [item for item in self.config.presets if item.name.strip().casefold() == name.strip().casefold()]
                     if len(defaults) != 1 or not defaults[0].enabled:
                         raise ValueError("默认文生图预设无效")
                     if not defaults[0].apply_to_image_edit:
@@ -188,8 +204,10 @@ class StylePromptResolver:
             if not name:
                 return None
         matches = [item for item in self.config.presets if item.name.strip().casefold() == name.strip().casefold()]
-        if len(matches) != 1 or not allowed(matches[0]):
+        if len(matches) != 1 or matches[0] not in self._available(task_type):
             raise ValueError(f"预设不存在、已停用或与当前模式不兼容：{name}")
+        if not explicit and TagMatcher(text or context).match([matches[0].name, *matches[0].tags]).excluded:
+            return None
         return matches[0]
 
     def _find_preset(self, style_name: str) -> StylePresetConfig | None:

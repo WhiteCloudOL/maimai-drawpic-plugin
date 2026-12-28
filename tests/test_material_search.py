@@ -13,12 +13,17 @@ from test_workspace import image_bytes, make_plugin
 
 
 @pytest.mark.parametrize("operation,payload,status,expected", [
-    ("search", {"query": "甘雨", "count": 3, "need_content": True}, 200, "ok"),
+    ("search", {"type": "text_to_image", "query": "甘雨", "count": 6, "need_content": True}, 200, "ok"),
     ("fetch", {"url": "https://example.com/page"}, 200, "ok"),
     ("search", {}, 401, "error"),
     ("search", {}, 402, "error"),
     ("fetch", {}, 404, "page"),
     ("fetch", {}, 403, "page"),
+    ("fetch", {}, 408, "page"),
+    ("fetch", {}, 500, "page"),
+    ("fetch", {}, 504, "page"),
+    ("fetch", {}, 401, "error"),
+    ("search", {}, 503, "error"),
     ("fetch", {}, 429, "error"),
 ])
 def test_deepseek_http_protocol_and_errors(monkeypatch, operation, payload, status, expected):
@@ -91,7 +96,63 @@ def test_search_provider_is_explicit_and_uses_available_content_before_fetch(mon
         monkeypatch.setattr(materials, "download_image", download)
         context = SimpleNamespace(web=actual if provider == "maibot" else wrong, logger=logging.getLogger("search-test"))
         images = await materials.MaterialSource(context, config).web("甘雨", subject="甘雨")
-        assert len(images) == 1 and images[0].source == "web" and calls == [(provider, "甘雨", 3)]
+        assert len(images) == 1 and images[0].source == "web" and calls == [(provider, "甘雨", 6)]
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("across_queries", [True, False])
+def test_expired_shared_link_keeps_each_unique_original(monkeypatch, across_queries):
+    async def run():
+        materials = module("infrastructure.references.materials")
+        config = module("domain.configuration.models").DrawpicConfig()
+        shared = "https://cdn.example.org/signed"
+        a, b = "https://example.org/a.png", "https://example.org/b.png"
+        results = [{"url": url, "image": {"url": shared, "originurl": url}} for url in (a, b)]
+        search = AsyncMock(side_effect=([{"results": results[:1]}, {"results": results[1:]}]
+                                        if across_queries else [{"results": results}]))
+        context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=AsyncMock()), logger=logging.getLogger("search-test"))
+        urls = []
+
+        async def download(url, **kwargs):
+            urls.append(url)
+            if url != b:
+                raise materials.ProviderResultError("HTTP 403")
+            return image_bytes()
+
+        monkeypatch.setattr(materials, "download_image", download)
+        source = materials.MaterialSource(context, config)
+        if across_queries:
+            with pytest.raises(materials.NoUsableImages):
+                await source.web("角色 参考图", subject="角色")
+        images = await source.web("角色", subject="角色")
+        assert [item.url for item in images] == [b]
+        assert sorted(urls) == sorted([shared, a, b])
+        context.web.fetch.assert_not_awaited()
+        await source.close_query()
+    asyncio.run(run())
+
+
+def test_expired_image_result_fetches_article_with_remaining_page_budget(monkeypatch):
+    async def run():
+        materials = module("infrastructure.references.materials")
+        config = module("domain.configuration.models").DrawpicConfig()
+        results = [{"url": f"https://site{index}.org/page", "image": {"url": f"https://cdn.example.org/{index}"}}
+                   for index in range(6)]
+        search = AsyncMock(return_value={"results": results})
+        fetch = AsyncMock(return_value={"content": '<meta property="og:image" content="https://site.org/real.png">'})
+        context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=fetch), logger=logging.getLogger("search-test"))
+
+        async def download(url, **kwargs):
+            if not url.endswith("real.png"):
+                raise materials.ProviderResultError("HTTP 410")
+            return image_bytes()
+
+        monkeypatch.setattr(materials, "download_image", download)
+        source = materials.MaterialSource(context, config)
+        images = await source.web("角色")
+        assert [item.url for item in images] == ["https://site.org/real.png"]
+        assert fetch.await_count == materials.MAX_PAGES
+        await source.close_query()
     asyncio.run(run())
 
 
@@ -134,6 +195,7 @@ def test_maibot_page_failure_keeps_other_candidates(monkeypatch):
         async def fetch(url):
             raise RuntimeError("SDK candidate fetch unavailable")
         async def download(*args, **kwargs): return image_bytes()
+        monkeypatch.setattr(materials, "fetch_media", AsyncMock(return_value=("https://example.com/missing", b"")))
         monkeypatch.setattr(materials, "download_image", download)
         context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=fetch), logger=logging.getLogger("search-test"))
         images = await materials.MaterialSource(context, config).web("甘雨")
@@ -163,7 +225,7 @@ def test_candidate_collection_skips_page_artifacts_and_recovers_download_slots(m
             assert "tracker" not in url and not url.endswith((".svg", "spacer.png"))
             if "/unavailable-" in url:
                 raise errors.ProviderResultError("HTTP 403")
-            return image_bytes()
+            return image_bytes() + url.encode()
 
         monkeypatch.setattr(materials, "download_image", download)
         context = SimpleNamespace(web=SimpleNamespace(search=search, fetch=fetch), logger=logging.getLogger("search-test"))
@@ -219,3 +281,58 @@ def test_deepseek_key_is_masked_preserved_rotated_and_explicitly_cleared(make_pl
         finally:
             await plugin.on_unload()
     asyncio.run(run())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("envelope", [{"error": {"message": "private-body"}}, {"success": False}, {"status": "failed"}])
+@pytest.mark.parametrize("where", ["search", "page", "item"])
+async def test_failed_web_payload_never_supplies_a_picture(monkeypatch, envelope, where):
+    materials = module("infrastructure.references.materials")
+    link = "https://candidate.invalid/failed.png"
+    page = {"url": "https://example.org/page"}
+    if where == "item":
+        page.update(envelope, image_url=link)
+    response = {"results": [page]}
+    if where == "search":
+        response.update(envelope, results=[{"url": link}])
+    fetch = AsyncMock(return_value={**envelope, "content": f"![sample]({link})"})
+    web = SimpleNamespace(search=AsyncMock(return_value=response), fetch=fetch)
+    config = module("domain.configuration.models").DrawpicConfig()
+    source = materials.MaterialSource(SimpleNamespace(web=web, logger=logging.getLogger("search-test")), config)
+    download = AsyncMock(return_value=image_bytes())
+    raw = AsyncMock(return_value=(page["url"], b"<img src='/forbidden.png'>"))
+    monkeypatch.setattr(materials, "download_image", download)
+    monkeypatch.setattr(materials, "fetch_media", raw)
+    try:
+        with pytest.raises(materials.TaskRequestError) as exc:
+            await source.web("fixture", subject="fixture")
+        assert exc.value.code == "WEB_MATERIAL_UNAVAILABLE"
+        assert "private-body" not in str(exc.value)
+        download.assert_not_awaited()
+        raw.assert_not_awaited()
+        assert fetch.await_count == int(where == "page")
+    finally:
+        await source.close_query()
+
+
+@pytest.mark.asyncio
+async def test_one_expired_search_item_does_not_cost_the_usable_result(monkeypatch):
+    materials = module("infrastructure.references.materials")
+    config = module("domain.configuration.models").DrawpicConfig()
+    page = "https://candidate.invalid/item/"
+    valid = "https://candidate.invalid/valid.png"
+    response = {"results": [
+        {"status": "expired", "url": page, "image_url": page + "old.png"},
+        {"url": page, "image_url": valid},
+    ]}
+    web = SimpleNamespace(search=AsyncMock(return_value=response), fetch=AsyncMock())
+    source = materials.MaterialSource(SimpleNamespace(web=web, logger=logging.getLogger("search-test")), config)
+    download = AsyncMock(return_value=image_bytes())
+    monkeypatch.setattr(materials, "download_image", download)
+    try:
+        inputs = await source.web("fixture", subject="fixture")
+        assert len(inputs) == 1 and inputs[0].url == valid
+        assert [call.args[0] for call in download.await_args_list] == [valid]
+        web.fetch.assert_not_awaited()
+    finally:
+        await source.close_query()

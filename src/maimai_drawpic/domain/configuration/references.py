@@ -56,7 +56,7 @@ class ReferenceConfig(PluginConfigBase):
         },
     )
     self_names: List[str] = Field(default=["麦麦"], max_length=32, description="当前机器人的名称和别称，用于原始请求中的自身指向识别", json_schema_extra={"label": "机器人称呼"})
-    self_keywords: List[str] = Field(default=["自拍", "画", "绘图"], max_length=32, description="宿主进入本轮规划后用于绘图提醒的关键词；不直接触发回复、绘图或自我参考", json_schema_extra={"label": "触发关键词", "hint": "例如：自拍、画、绘图。命中后提醒判断是否绘图，自身形象仍按语义识别。回车或逗号添加，留空关闭提醒。"})
+    self_keywords: List[str] = Field(default=["自拍", "画", "绘图"], max_length=32, description="宿主进入本轮规划后用于绘图提醒的关键词；不直接触发回复、绘图或自我参考", json_schema_extra={"label": "触发关键词", "hint": "只提醒机器人判断是否需要绘图，不会直接触发绘图或使用自我参考。用回车或逗号添加，留空关闭提醒。"})
     self_reference_ids: List[str] = Field(default=[], max_length=8, description="明确选择的相容自我图片；留空时按 tag 选一张", json_schema_extra={"label": "自我参考图片", "hint": "留空时按图库 tag 选择一张，未命中则使用默认图；需要固定形象时再选择图片。"})
     multi_reference_confirmed: bool = Field(default=False, description="已通过对话框确认当前配置与多图合用方式；切换模型仍需自行核实", json_schema_extra={"label": "已确认多图参考"})
     material_model: str = Field(
@@ -71,8 +71,8 @@ class ReferenceConfig(PluginConfigBase):
     )
     material_vision_attempts: int = Field(
         default=DEFAULT_MATERIAL_VISION_ATTEMPTS, ge=1, le=4, strict=True,
-        description="每张候选图视觉识别的总尝试次数，含首次",
-        json_schema_extra={"label": "视觉识别尝试次数", "hint": "默认共 3 次，含首次，可设 1～4 次。识别结果不匹配时直接检查下一张。"},
+        description="每批候选图视觉识别的总尝试次数，含首次",
+        json_schema_extra={"label": "视觉识别尝试次数", "hint": "每批默认最多 3 次，含首次，可设 1～4 次。没有匹配时直接看下一批。"},
     )
     material_preparation_timeout_seconds: int = Field(
         default=90, ge=30, le=600, strict=True,
@@ -91,8 +91,8 @@ class ReferenceConfig(PluginConfigBase):
             "hint": "默认最多加入一张自动取得的素材图。开启后可为多个明确需求分别取图，请确认绘图模型支持多图输入。",
         },
     )
-    web_search_provider: Literal["maibot", "deepseek"] = Field(default="maibot", description="网络素材检索所用的搜索服务", json_schema_extra={"label": "搜索服务", "hint": "MaiBot 使用宿主已配置的搜索服务；DeepSeek 使用单独填写的 API Key。"})
-    deepseek_api_key: str = Field(default="", max_length=512, description="DeepSeek 搜索 API 密钥，仅保存在工作台设置中", json_schema_extra={"label": "DeepSeek API Key", "input_type": "password", "hint": "留空保留已配置的密钥。Search API 返回网页，插件从网页提取候选图片。"})
+    web_search_provider: Literal["maibot", "deepseek"] = Field(default="maibot", description="网络素材检索所用的搜索服务", json_schema_extra={"label": "搜索服务", "hint": "可沿用 MaiBot 的搜索服务，也可单独配置 DeepSeek。"})
+    deepseek_api_key: str = Field(default="", max_length=512, description="DeepSeek 搜索 API 密钥，仅保存在工作台设置中", json_schema_extra={"label": "DeepSeek API Key", "input_type": "password", "hint": "留空保留已保存的密钥。插件按关键词搜索网页，从中提取候选图片。"})
 
     @property
     def enabled_material_sources(self) -> List[str]:
