@@ -52,6 +52,51 @@ class CompatibilityTests(unittest.TestCase):
         ):
             self.assertEqual(ci.plan(), {})
 
+    def test_current_checkout_is_tested_without_release_actions(self):
+        manifest = {
+            "version": "2.3.11",
+            "host_application": {"min_version": "1.5.0", "max_version": "1.5.99"},
+            "sdk": {"min_version": "2.24.0", "max_version": "2.24.0"},
+        }
+        for event in ("push", "pull_request", "workflow_dispatch"):
+            with (
+                self.subTest(event=event),
+                patch.object(ci, "plan", return_value={}) as plan,
+                patch.object(ci, "read", return_value=manifest),
+                patch.object(ci, "latest", return_value="v1.5.0"),
+                patch.object(ci, "check"),
+                patch.object(ci, "command", return_value="a" * 40) as command,
+            ):
+                result = ci.event_plan(event)
+                self.assertEqual(plan.call_count, int(event == "workflow_dispatch"))
+                self.assertTrue(result["verify_only"])
+                self.assertEqual(result["sdks"], ["2.24.0"])
+                self.assertEqual(result["hosts"]["include"], [{"version": "1.5.0", "sdk": "2.24.0", "commit": "a" * 40}])
+                command.reset_mock()
+                ci.prepare(result)
+                command.assert_called_once_with("git", "rev-parse", "HEAD")
+                with self.assertRaisesRegex(ValueError, "只读"):
+                    ci.publish(result)
+
+    def test_current_checkout_never_changes_bounds_to_follow_newer_host(self):
+        with (
+            patch.object(ci, "read", return_value={**self.manifest, "version": "2.3.6"}),
+            patch.object(ci, "command", return_value="a" * 40),
+            patch.object(ci, "latest", side_effect=["v1.4.11", "v1.5.0"]),
+        ):
+            for expected in ("1.4.11", "1.3.19"):
+                result = ci.event_plan("push")
+                self.assertEqual(result["sdks"], ["2.20.0", "2.23.0"])
+                self.assertEqual([row["version"] for row in result["hosts"]["include"]], ["1.3.19", expected])
+
+    def test_only_scheduled_and_manual_checks_plan_compatibility_patches(self):
+        with patch.object(ci, "plan", side_effect=[{}, self.proposal, self.proposal]):
+            self.assertEqual(ci.event_plan("schedule"), {})
+            self.assertEqual(ci.event_plan("schedule"), self.proposal)
+            self.assertEqual(ci.event_plan("workflow_dispatch"), self.proposal)
+            with self.assertRaises(ValueError):
+                ci.event_plan("pull_request_target")
+
     def test_plan_recovers_only_matching_tag(self):
         with TemporaryDirectory() as directory, chdir(directory):
             Path(".github").mkdir()
@@ -71,7 +116,7 @@ class CompatibilityTests(unittest.TestCase):
         with TemporaryDirectory() as directory, chdir(directory):
             Path(".github").mkdir()
             history = "## 2.3.6\n\n- 上一版说明\n"
-            for pending in ("", "## 未发布\n\n### 主要功能\n\n- 新功能\n\n### 细节与修复\n\n- 修复 #21\n\n"):
+            for pending in ("", "## 未发布\n\n### 主要功能\n\n- 新功能 [说明](docs/usage.md)\n\n### 细节与修复\n\n- 修复 #21\n\n"):
                 ci.MANIFEST.write_text(json.dumps({**self.manifest, "version": "2.3.6"}), encoding="utf-8")
                 ci.README.write_text("Plugin-2.3.6-x MaiBot-1.3.19%E2%80%931.4.99-x Plugin%20SDK-2.20.0%E2%80%932.23.0-x")
                 ci.CHANGES.write_text("# 更新日志\n\n" + pending + history, encoding="utf-8")
@@ -86,6 +131,19 @@ class CompatibilityTests(unittest.TestCase):
                 if pending:
                     self.assertIn("- 新功能", body.split("# Fixes")[0])
                     self.assertIn("- 修复 #21", body.split("# Fixes")[1])
+                    self.assertIn(f"https://github.com/{ci.PLUGIN}/blob/v2.3.7/docs/usage.md", body)
+
+    def test_next_sdk_release_expands_single_version_badge(self):
+        with TemporaryDirectory() as directory, chdir(directory):
+            Path(".github").mkdir()
+            manifest = {**self.manifest, "version": "2.3.6", "sdk": {"min_version": "2.24.0", "max_version": "2.24.0"}}
+            ci.MANIFEST.write_text(json.dumps(manifest), encoding="utf-8")
+            ci.README.write_text("Plugin-2.3.6-x MaiBot-1.3.19%E2%80%931.4.99-x Plugin%20SDK-2.24.0-x")
+            ci.CHANGES.write_text("# 更新日志\n\n## 2.3.6\n\n- 上一版说明\n", encoding="utf-8")
+            self.assertEqual(ci.version_range("2.24.0", "2.24.0"), "2.24.0")
+            ci.update_files({**self.proposal, "sdk_max": "2.24.1"})
+            self.assertIn("Plugin%20SDK-2.24.0%E2%80%932.24.1-", ci.README.read_text(encoding="utf-8"))
+            self.assertIn("**2.24.0–2.24.1**", ci.notes(self.proposal))
 
     def test_moved_main_or_existing_tag_stops_before_commit(self):
         for refs in (["other"], [self.proposal["base"], "existing"]):

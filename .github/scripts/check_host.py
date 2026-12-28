@@ -23,8 +23,8 @@ PLUGIN = "maimai-drawpic-plugin"
 
 
 async def check(package: Path) -> None:
-    manifest = json.loads((package / "_manifest.json").read_text(encoding="utf-8"))
-    host = tomllib.loads(Path("pyproject.toml").read_text(encoding="utf-8"))
+    manifest = json.loads(await asyncio.to_thread((package / "_manifest.json").read_text, encoding="utf-8"))
+    host = tomllib.loads(await asyncio.to_thread(Path("pyproject.toml").read_text, encoding="utf-8"))
     assert host["project"]["version"] == os.environ["CI_HOST"]
     assert version("maibot-plugin-sdk") == os.environ["CI_SDK"]
     hooks = HookSpecRegistry()
@@ -89,6 +89,9 @@ async def check(package: Path) -> None:
             requests.clear()
             snapshot = await invoke("workspace_bootstrap")
             settings = snapshot["settings"]
+            settings["style"]["presets"] = [
+                {"name": "水彩插画", "tags": ["水彩"], "positive_prompt_template": "水彩画 {prompt}"}
+            ]
             settings["general"].update(
                 prompt_rewrite_model="model:planner",
                 prompt_rewrite_max_tokens=4096,
@@ -101,6 +104,12 @@ async def check(package: Path) -> None:
             )
             await invoke("workspace_settings_save", config_json=json.dumps(settings), revision=snapshot["revision"])
             assert await runner.reload_plugin(PLUGIN)
+            for text, preset in (("水彩的猫", "水彩插画"), ("不要水彩", "")):
+                preview = await invoke(
+                    "workspace_reference_preview", request_json=json.dumps({"task_type": "draw", "prompt": text}),
+                )
+                assert preview["preset"] == preset and not preview["self_images"]
+            assert not requests, "本地匹配预览不应调用模型"
             request_id = f"ci-drawing-{mode}"
             receipt = await invoke("drawpic_submit", prompt="猫", model="Local/gpt-image-1", request_id=request_id)
             assert receipt["accepted"]

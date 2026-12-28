@@ -1,6 +1,10 @@
 name: Daily MaiBot compatibility
 
 on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
   schedule:
     - cron: "23 2 * * *"
   workflow_dispatch:
@@ -14,20 +18,21 @@ permissions:
   contents: read
 
 concurrency:
-  group: maimai-drawpic-compatibility
-  cancel-in-progress: false
+  group: maimai-drawpic-${{ github.event_name == 'pull_request' && github.ref || github.event_name == 'push' && 'push' || 'compatibility' }}
+  cancel-in-progress: ${{ github.event_name == 'push' || github.event_name == 'pull_request' }}
 
 env:
   PYTHONUTF8: "1"
 
 jobs:
   plan:
-    name: Check official releases
-    if: github.repository == 'WhiteCloudOL/maimai-drawpic-plugin' && github.ref == 'refs/heads/main'
+    name: Plan checks and compatibility updates
+    if: github.repository == 'WhiteCloudOL/maimai-drawpic-plugin' && (github.ref == 'refs/heads/main' || github.event_name == 'pull_request')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
       run: ${{ steps.plan.outputs.run }}
+      candidate: ${{ steps.plan.outputs.candidate }}
       proposal: ${{ steps.plan.outputs.proposal }}
       sdks: ${{ steps.plan.outputs.sdks }}
       hosts: ${{ steps.plan.outputs.hosts }}
@@ -119,7 +124,10 @@ jobs:
   publish:
     name: Publish the tested compatibility patch
     needs: [plan, tests, host]
-    if: needs.plan.outputs.run == 'true' && (github.event_name == 'schedule' || inputs.publish)
+    if: >-
+      needs.tests.result == 'success' && needs.host.result == 'success' &&
+      needs.plan.outputs.candidate == 'true' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.publish))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

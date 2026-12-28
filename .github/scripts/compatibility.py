@@ -83,6 +83,37 @@ def remote(ref: str) -> str:
     return result.split()[0] if result else ""
 
 
+def verification_plan() -> Dict[str, Any]:
+    """对当前提交执行只读验证，不生成候选版本或写入发布状态。"""
+    manifest = read(MANIFEST)
+    host, sdk = manifest["host_application"], manifest["sdk"]
+    minimum = "v" + host["min_version"]
+    latest_tag = latest(HOST)
+    high_tag = latest_tag if (
+        version(host["min_version"]) <= version(latest_tag.removeprefix("v")) <= version(host["max_version"])
+    ) else minimum
+    low = host_entry(minimum, sdk["min_version"])
+    high = host_entry(high_tag, sdk["max_version"]) if high_tag != minimum else {**low, "sdk": sdk["max_version"]}
+    return {
+        "base": command("git", "rev-parse", "HEAD"),
+        "version": manifest["version"],
+        "verify_only": True,
+        "sdks": sorted(set(sdk[key] for key in ("min_version", "max_version")), key=version),
+        "hosts": {"include": [low] if low == high else [low, high]},
+    }
+
+
+def event_plan(event: str) -> Dict[str, Any]:
+    if event in {"push", "pull_request"}:
+        return verification_plan()
+    if event not in {"schedule", "workflow_dispatch"}:
+        raise ValueError("未知的兼容检查触发方式")
+    proposal = plan()
+    if not proposal and event == "workflow_dispatch":
+        return verification_plan()
+    return proposal
+
+
 def plan() -> Dict[str, Any]:
     manifest = read(MANIFEST)
     current = manifest["version"]
@@ -126,6 +157,12 @@ def plan() -> Dict[str, Any]:
     }
 
 
+def version_range(low: str, high: str, *, badge: bool = False) -> str:
+    if low == high:
+        return low
+    return low + ("%E2%80%93" if badge else "–") + high
+
+
 def check() -> None:
     manifest = read(MANIFEST)
     readme = README.read_text(encoding="utf-8")
@@ -133,8 +170,12 @@ def check() -> None:
         raise ValueError("插件清单不匹配")
     for key, badge in (("host_application", "MaiBot"), ("sdk", "Plugin%20SDK")):
         low, high = (manifest[key][field] for field in ("min_version", "max_version"))
-        if version(low) > version(high) or f"{badge}-{low}%E2%80%93{high}-" not in readme:
+        if version(low) > version(high) or f"{badge}-{version_range(low, high, badge=True)}-" not in readme:
             raise ValueError(f"{key} 版本范围或 README 徽章不一致")
+    if version(manifest["host_application"]["min_version"]) < (1, 5, 0) or version(manifest["sdk"]["min_version"]) < (2, 24, 0):
+        raise ValueError("不能降低已验证的最低运行版本")
+    if version(manifest["host_application"]["max_version"])[2] != 99:
+        raise ValueError("宿主兼容上限的补丁号必须保持 99")
     number = manifest["version"]
     sections = re.findall(r"^## ([0-9]+\.[0-9]+\.[0-9]+)$", CHANGES.read_text(encoding="utf-8"), re.M)
     if not sections or sections[0] != number or sections.count(number) != 1 or f"Plugin-{number}-" not in readme:
@@ -161,8 +202,11 @@ def update_files(proposal: Dict[str, Any]) -> None:
         if version(updated) < version(previous):
             raise ValueError("不能降低兼容上限")
         badge = "MaiBot" if key == "host_application" else "Plugin%20SDK"
-        prefix = f"{badge}-{bounds['min_version']}%E2%80%93"
-        readme = readme.replace(f"{prefix}{previous}-", f"{prefix}{updated}-")
+        minimum = bounds["min_version"]
+        readme = readme.replace(
+            f"{badge}-{version_range(minimum, previous, badge=True)}-",
+            f"{badge}-{version_range(minimum, updated, badge=True)}-",
+        )
         bounds["max_version"] = updated
     changes = CHANGES.read_text(encoding="utf-8")
     title, rest = changes.split("\n\n", 1)
@@ -188,12 +232,18 @@ def notes(proposal: Dict[str, Any]) -> str:
     manifest = read(MANIFEST)
     old, new = proposal["previous"], "v" + proposal["version"]
     section = CHANGES.read_text(encoding="utf-8").split(f"\n## {proposal['version']}\n", 1)[1].split("\n## ", 1)[0]
+    # Release 位于独立页面，仓库相对链接需要固定到发布标签。
+    section = re.sub(
+        r"\]\((?:\./)?((?:docs|clients|assets)/[^\s)]+)\)",
+        lambda match: f"](https://github.com/{PLUGIN}/blob/{new}/{match[1]})",
+        section,
+    )
     features, _, fixes = section.partition("### 细节与修复")
     features = features.strip().removeprefix("### 主要功能").strip()
     host, sdk = manifest["host_application"], manifest["sdk"]
     requirements = (
-        f"运行要求为 MaiBot **{host['min_version']}–{host['max_version']}**、"
-        f"插件 SDK **{sdk['min_version']}–{sdk['max_version']}**。升级后请重载插件并刷新 WebUI。"
+        f"运行要求为 MaiBot **{version_range(host['min_version'], host['max_version'])}**、"
+        f"插件 SDK **{version_range(sdk['min_version'], sdk['max_version'])}**。升级后请重载插件并刷新 WebUI。"
     )
     return (
         f"# Features\n\n{features}\n\n# Fixes\n\n{fixes.strip() or '本次仅更新兼容范围。'}\n\n"
@@ -205,7 +255,7 @@ def prepare(proposal: Dict[str, Any]) -> None:
     if command("git", "rev-parse", "HEAD") != proposal["base"]:
         raise ValueError("当前代码与待测提交不一致")
     check()
-    if not proposal["resume"]:
+    if not proposal.get("verify_only") and not proposal["resume"]:
         update_files(proposal)
         check()
         command("git", "add", "--", *map(str, FILES))
@@ -214,6 +264,8 @@ def prepare(proposal: Dict[str, Any]) -> None:
 
 
 def publish(proposal: Dict[str, Any]) -> None:
+    if proposal.get("verify_only"):
+        raise ValueError("只读验证不能发布")
     prepare(proposal)
     tag = "v" + proposal["version"]
     ref = f"refs/tags/{tag}"
@@ -266,9 +318,10 @@ def main() -> None:
     operation = parser.parse_args().operation
     if operation == "plan":
         check()
-        proposal = plan()
+        proposal = event_plan(os.environ["GITHUB_EVENT_NAME"])
         outputs = {
             "run": bool(proposal),
+            "candidate": bool(proposal) and not proposal.get("verify_only", False),
             "proposal": proposal,
             "hosts": proposal.get("hosts", {}),
             "sdks": proposal.get("sdks", []),
@@ -277,7 +330,9 @@ def main() -> None:
             for key, value in outputs.items():
                 print(f"{key}={json.dumps(value, separators=(',', ':'))}", file=stream)
         with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as stream:
-            if proposal:
+            if proposal.get("verify_only"):
+                print(f"验证当前提交 v{proposal['version']}，不更新版本或发布。", file=stream)
+            elif proposal:
                 print(
                     f"候选 v{proposal['version']}，最高支持 MaiBot {proposal['host_max']}、SDK {proposal['sdk_max']}。",
                     file=stream,
