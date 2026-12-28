@@ -50,7 +50,7 @@
         "enabled": true,
         "base_url": "https://api.openai.com/v1",
         "api_key": "在此填写自己的密钥",
-        "models": ["gpt-image-2.5", "gpt-image-1"],
+        "models": ["gpt-image-2.6-flare", "gpt-image-1"],
         "default_openai_compatibility_mode": "auto",
         "default_size": "1024x1024",
         "negative_prompt_enabled": false,
@@ -77,7 +77,7 @@ ComfyUI 工作流文件默认放在 `MaiBot\data\plugins\maimai-drawpic-plugin\w
 - 重装或升级会自动清理空白模型和缺少真实 ID 的旧映射。同一别名对应多个模型时，原有选择沿用首个有效映射，所有有效模型 ID 均可单独选择。若原先选中的别名没有有效映射，可在工作台重新选择模型。
 - 同一模型有多条冲突的覆盖参数时，直接按真实 ID 设置的值优先，同级采用最后一项。旧 TOML 和工作台平台配置仅模型列表或覆盖项不一致时，采用工作台 JSON。可在启动警告中查看处理位置，原文件保存在插件数据目录的 `migration_backups/`。
 - NovelAI 同样只维护一个 `models` 列表，可混合官方预设与兼容服务自定义 ID；旧 `custom_models` 加载时合并去重，保存后移除此旧字段。
-- 要在通用配置中指定模型，应使用工作台显示的完整名称，例如 `日常创作/gpt-image-2.5`。
+- 要在通用配置中指定模型，应使用工作台显示的完整名称，例如 `日常创作/gpt-image-2.6-flare`。
 
 平台名称参与完整模型引用。已有默认或备选模型引用时，建议在 WebUI 重命名平台，让插件一起更新相关引用；手动改名则必须同步检查通用配置中的模型引用。
 
@@ -88,7 +88,7 @@ ComfyUI 工作流文件默认放在 `MaiBot\data\plugins\maimai-drawpic-plugin\w
 ```json
 {
   "model_size_overrides": [
-    "gpt-image-2.5=1024x1024",
+    "gpt-image-2.6-flare=1024x1024",
     "gpt-image-1=1024x1536"
   ]
 }
@@ -277,16 +277,16 @@ NovelAI 实例支持 `v4_negative_prompt.caption.char_captions` 多角色反向�
 - `self_reference_ids`：留空时按 tag 从自我图库选一张，无命中时使用默认图。指定单张可固定形象；多张应通过工作台选择和确认。
 - `allow_chat_material_search`、`allow_web_material_search`：两个独立开关，默认均为 `false`。聊天仅在明确接续前图时读取当前聊天；网络仅为具体角色、特定物件或明确找参考图的请求搜索。外部 API 调用还须逐次选择来源，见 [API 文档](integration.md#参考与素材选项)。
 - `material_model` 默认用 `vlm` 跟随视觉任务，也接受 `task:vlm`。其他任务组选用 `task:任务组名`，指定模型保存为 `model:名称`。旧的普通名称仍按具体模型读取。建议选择支持图片输入的快速多模态模型。
-- `material_vision_timeout_seconds` 控制单次识别超时，默认 60 秒，可设 30～300 秒。旧版已保存的 5～29 秒会按 30 秒加载。`material_vision_attempts` 控制每张图最多尝试次数，含首次，默认 3 次，可设 1～4 次。文字分类超时或连接中断时最多重试一次，尝试次数为 1 时不重试。
+- `material_vision_timeout_seconds` 控制单次识别超时，默认 60 秒，可设 30～300 秒。旧版已保存的 5～29 秒会按 30 秒加载。`material_vision_attempts` 控制每批视觉核对最多尝试次数，含首次，默认 3 次，可设 1～4 次。文字分类超时或连接中断时最多重试一次，尝试次数为 1 时不重试。
 - `material_preparation_timeout_seconds` 控制素材准备总时限，默认 90 秒，可设 30～600 秒。搜索、下载、识别及其重试均计入。
-- `web_search_provider`：`maibot`（默认）使用 MaiBot 已分配的搜索服务，`deepseek` 直接调用 DeepSeek Search/Fetch API。搜索失败不会自动切换服务。
+- `web_search_provider` 默认为 `maibot`，使用宿主分配的搜索服务。`deepseek` 单独接入 [DeepSeek Search API](https://api-docs.deepseek.com/zh-cn/guides/search/)。搜索失败不会自动切换服务。
 - `deepseek_api_key`：独立 DeepSeek 路径的密钥。工作台不回传已有密钥，留空保留，点击“清除已保存密钥”才清除；手动编辑 JSON 时设为 `""` 可清除。不要把真实密钥提交到仓库。MaiBot 路径的密钥在宿主搜索服务中管理。
 
 - `chat_material_search_limit`：每次任务最多读取当前聊天最近 24 小时内的消息条数，推荐默认 50 条，可设 1～200 条，不接受 0 或无限制。每个任务只读取一次，各素材需求共用最多 6 张聊天候选图；在途任务降低上限立即收紧，提高只影响新任务。
 - `multi_reference_confirmed`：记录管理员在工作台 dialog 中确认当前多图配置；不表示插件已经探测到模型支持多图，也不能绕过图生图能力与图片数量限制。不要通过手动设为 `true` 代替确认。
 - `allow_material_multi_reference`：默认 `false`，自动取材最多加入一张图。可在「素材来源」开启并确认模型支持多图后，为多个需求分别取图。
 
-DeepSeek 使用 `https://api.deepseek.com/v1/tools/search`，每次搜索最多返回 3 个网页。正文缺少图片链接时读取同服务的 Fetch，再按下载规则读取网页图片标记。Search API 当前不直接返回搜图候选，本插件未接入模型工具的以图搜图。首轮未命中时最多换词再查一次，每轮最多检查 6 张候选。单个网页或图片不可用时会记录原因并检查剩余候选，全部不可用时报告错误。测试功能遇到问题可在 [GitHub Issue](https://github.com/WhiteCloudOL/maimai-drawpic-plugin/issues) 反馈。
+选择 DeepSeek 时，插件调用 `https://api.deepseek.com/v1/tools/search`，用 `type="text_to_image"` 按关键词找图。选择 MaiBot 时，插件从宿主搜索结果中提取图片，必要时每轮补读最多 3 个网页。每轮最多保留 6 张候选，首轮未命中才换词重查一次。视觉核对每批最多 3 张，每个任务合计最多检查 12 张次。通过核对后使用选中的图片，候选全部不可用时报告具体阶段。
 
 图生图预设的 `reference_bindings` 是图片用途列表，例如下方**字段片段**。`asset_id` 必须从工作台上传后的预设图片中选择，不是路径、URL 或 Base64：
 

@@ -99,14 +99,14 @@
 <g id="references">
 <rect class="box reference" x="1270" y="410" width="400" height="130" rx="16"/>
 <text class="title" x="1470" y="442.5" text-anchor="middle">准备参考图和绘图预设</text>
-<text class="detail" x="1470" y="469.5" text-anchor="middle">自我主体：明确指定 / 语义识别</text>
+<text class="detail" x="1470" y="469.5" text-anchor="middle">明确画自己用图库，歧义再识别</text>
 <text class="detail" x="1470" y="496.5" text-anchor="middle">图库和预设：指定项 → tag → 默认</text>
 <text class="small" x="1470" y="523.5" text-anchor="middle">图生图预设须开启，按实际模式选择</text>
 </g>
 <g id="needs">
 <rect class="box reference" x="815" y="415" width="400" height="120" rx="16"/>
 <text class="title" x="1015" y="454" text-anchor="middle">识别本次素材需求</text>
-<text class="detail" x="1015" y="483" text-anchor="middle">仅本次开启取材时调用识别模型</text>
+<text class="detail" x="1015" y="483" text-anchor="middle">明确给出对象时直接核对</text>
 <text class="detail" x="1015" y="512" text-anchor="middle">依据原话提取最多 3 项需求和检索词</text>
 </g>
 <g id="followup">
@@ -117,7 +117,7 @@
 <g id="history">
 <rect class="box reference" x="360" y="650" width="360" height="120" rx="16"/>
 <text class="title" x="540" y="689" text-anchor="middle">读取当前聊天前图</text>
-<text class="detail" x="540" y="718" text-anchor="middle">最近 24 小时；默认最多 50 条消息</text>
+<text class="detail" x="540" y="718" text-anchor="middle">最近 24 小时，默认最多 50 条消息</text>
 <text class="detail" x="540" y="747" text-anchor="middle">最多取 6 张候选图，选择最近前图</text>
 </g>
 <g id="history-missing">
@@ -137,19 +137,19 @@
 </g>
 <g id="search">
 <rect class="box reference" x="1270" y="870" width="400" height="120" rx="16"/>
-<text class="title" x="1470" y="909" text-anchor="middle">搜索网页并提取候选图片</text>
+<text class="title" x="1470" y="909" text-anchor="middle">按关键词查找已有图片</text>
 <text class="detail" x="1470" y="938" text-anchor="middle">MaiBot / DeepSeek Search</text>
-<text class="detail" x="1470" y="967" text-anchor="middle">每项最多 3 个网页、6 张候选图</text>
+<text class="detail" x="1470" y="967" text-anchor="middle">每轮至多 6 张，未命中再换词</text>
 </g>
 <g id="visual-match">
 <rect class="box reference" x="815" y="870" width="400" height="120" rx="16"/>
-<text class="title" x="1015" y="909" text-anchor="middle">逐张匹配实际图片</text>
+<text class="title" x="1015" y="909" text-anchor="middle">分批核对候选图片</text>
 <text class="detail" x="1015" y="938" text-anchor="middle">核对身份、服装、人数和目标版本</text>
-<text class="detail" x="1015" y="967" text-anchor="middle">最多检查 12 张次，首个符合即采用</text>
+<text class="detail" x="1015" y="967" text-anchor="middle">每批最多 3 张，合计最多 12 张次</text>
 </g>
 <g id="matched">
 <polygon class="decision" points="540,855 690,930 540,1005 390,930"/>
-<text class="title" x="540" y="923.5" text-anchor="middle">每项需求都有</text>
+<text class="title" x="540" y="923.5" text-anchor="middle">本次要用的素材有</text>
 <text class="detail" x="540" y="952.5" text-anchor="middle">匹配图片？</text>
 </g>
 <g id="material-missing">
