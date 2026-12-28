@@ -45,7 +45,7 @@ def is_reseeded_defaults(document: Dict[str, Any]) -> bool:
 
 def remove_reseeded_defaults(config_path: Path, data_dir: Path, original: bytes) -> Path:
     """调用方先验证 JSON 和配置冲突；这里逐字节备份，再原子移除重复节。"""
-    document = tomlkit.parse(original.decode("utf-8"))
+    document = tomlkit.parse(original.decode("utf-8-sig"))
     if not is_reseeded_defaults(document):
         raise ValueError("config.toml 不匹配已知误生成配置，已保留原文件")
     if config_path.read_bytes() != original:

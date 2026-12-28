@@ -1,31 +1,47 @@
-from copy import deepcopy
 from pathlib import Path
 from threading import RLock
-from typing import Any, Callable, Dict
+from typing import Any, Callable, Dict, NamedTuple, TYPE_CHECKING
 
-from ...application.routing import ProviderRouter
 from .atomic import write_json_atomically
 from .settings import read_json_file
 from ..concurrency import synchronized
 from ...domain.models.openai_profiles import OPENAI_COMPATIBILITY_MODES, normalize_openai_mode
 
+if TYPE_CHECKING:
+    from ...application.routing import ProviderRouter
+
+
 NOVELAI_MODES = {"anime", "furry", "background"}
+
+
+class _SessionSnapshot(NamedTuple):
+    """模型名称和解析它们的路由必须来自同一版配置。"""
+
+    router: "ProviderRouter"
+    values: Dict[str, Dict[str, str]]
 
 
 class SessionPreferenceStore:
     """管理会话级模型配置。"""
 
     def __init__(
-        self, path: Path, router: ProviderRouter, logger: Any,
+        self, path: Path, router: "ProviderRouter", logger: Any,
         persist: Callable[[Dict[str, Dict[str, str]]], Dict[str, Dict[str, str]]] | None = None,
     ) -> None:
         self.path = path
-        self.router = router
+        self._state = _SessionSnapshot(router, {})
         self.logger = logger
-        self.preferences: dict[str, dict[str, str]] = {}
         self._load_failed = False
         self._lock = RLock()
         self._persist = persist
+
+    @property
+    def router(self) -> "ProviderRouter":
+        return self._state.router
+
+    @property
+    def preferences(self) -> Dict[str, Dict[str, str]]:
+        return self._state.values
 
     @staticmethod
     def resolve_session_key(
@@ -53,7 +69,7 @@ class SessionPreferenceStore:
 
         self._load_failed = True
         if not self.path.exists():
-            self.preferences = {}
+            self._state = _SessionSnapshot(self.router, {})
             self._load_failed = False
             return
 
@@ -62,8 +78,7 @@ class SessionPreferenceStore:
         except (OSError, ValueError) as exc:
             raise ValueError("会话偏好文件无法读取，已保留原件，请从备份恢复") from exc
 
-        self.preferences = self.validate_payload(raw_data)
-        self.normalize_all()
+        self._state = _SessionSnapshot(self.router, self._normalized(self.validate_payload(raw_data)))
         self._load_failed = False
 
     @staticmethod
@@ -110,46 +125,38 @@ class SessionPreferenceStore:
         else:
             normalized = self._persist(normalized)
         # 写盘成功后一次发布内存快照，读取不必等待持有写锁的文件 IO。
-        self.preferences = normalized
-
-    @synchronized
-    def normalize_all(self) -> None:
-        """校正所有会话级模型配置。"""
-        self.preferences = self._normalized(self.preferences)
+        self._state = _SessionSnapshot(self.router, normalized)
 
     @staticmethod
-    def _normalized(values: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, str]]:
-        normalized_preferences: dict[str, dict[str, str]] = {}
-        for session_key, session_value in values.items():
-            model = str(session_value.get("model") or "").strip()
-            openai_compatibility_mode = normalize_openai_mode(str(session_value.get("openai_compatibility_mode") or ""))
-            novelai_mode = str(session_value.get("novelai_mode") or "").strip()
-            novelai_artist_tags = str(session_value.get("novelai_artist_tags") or "").strip()
-            normalized_preferences[session_key] = {
-                # 暂时禁用的平台或升级后有歧义的短名仍是用户的显式选择；
-                # 保留原值，由使用模型的入口报错，不能在加载/保存时静默清空。
-                "model": model,
-                "openai_compatibility_mode": (
-                    openai_compatibility_mode if openai_compatibility_mode in OPENAI_COMPATIBILITY_MODES else ""
-                ),
-                "novelai_mode": novelai_mode if novelai_mode in NOVELAI_MODES else "",
-                "novelai_artist_tags": novelai_artist_tags,
-            }
-        return normalized_preferences
+    def _normalized_entry(value: Dict[str, str]) -> Dict[str, str]:
+        compatibility = normalize_openai_mode(value.get("openai_compatibility_mode", "").strip())
+        mode = value.get("novelai_mode", "").strip()
+        return {
+            # 暂时禁用的平台或升级后有歧义的短名仍是用户的显式选择；
+            # 保留原值，由使用模型的入口报错，不能在加载/保存时静默清空。
+            "model": value.get("model", "").strip(),
+            "openai_compatibility_mode": compatibility if compatibility in OPENAI_COMPATIBILITY_MODES else "",
+            "novelai_mode": mode if mode in NOVELAI_MODES else "",
+            "novelai_artist_tags": value.get("novelai_artist_tags", "").strip(),
+        }
+
+    @classmethod
+    def _normalized(cls, values: Dict[str, Dict[str, str]]) -> Dict[str, Dict[str, str]]:
+        return {key: cls._normalized_entry(value) for key, value in values.items()}
 
     @synchronized
     def rebind_router(
-        self, router: ProviderRouter, replacements: Dict[str, str],
+        self, router: "ProviderRouter", replacements: Dict[str, str],
         persist: Callable[[Dict[str, Dict[str, str]]], Dict[str, Dict[str, str]]],
     ) -> None:
         """刷新复用同一存储对象，保留工作线程中已持有该对象的会话更新。"""
-        self.router = router
+        updated = {}
+        for key, value in self.preferences.items():
+            entry = self._normalized_entry(value)
+            entry["model"] = replacements.get(entry["model"], entry["model"])
+            updated[key] = entry
         self._persist = persist
-        self.preferences = {
-            key: {**value, "model": replacements.get(value.get("model", ""), value.get("model", ""))}
-            for key, value in self.preferences.items()
-        }
-        self.normalize_all()
+        self._state = _SessionSnapshot(router, updated)
 
     def get_preference(
         self,
@@ -161,23 +168,11 @@ class SessionPreferenceStore:
         """获取当前会话的模型配置；未设置模型时不写入默认模型。"""
 
         session_key = self.resolve_session_key(stream_id, user_id, group_id, platform)
-        session_value = self.preferences.get(session_key, {})
-        router = self.router
-        model = str(session_value.get("model") or "").strip()
-        openai_compatibility_mode = normalize_openai_mode(str(session_value.get("openai_compatibility_mode") or ""))
-        novelai_mode = str(session_value.get("novelai_mode") or "").strip()
-        novelai_artist_tags = str(session_value.get("novelai_artist_tags") or "").strip()
-        resolved_preference = {
-            "model": (
-                router.resolve_model_name(model, allow_unknown_model=False)
-                if model and router.get_model_provider(model) else model
-            ),
-            "openai_compatibility_mode": (
-                openai_compatibility_mode if openai_compatibility_mode in OPENAI_COMPATIBILITY_MODES else ""
-            ),
-            "novelai_mode": novelai_mode if novelai_mode in NOVELAI_MODES else "",
-            "novelai_artist_tags": novelai_artist_tags,
-        }
+        snapshot = self._state
+        resolved_preference = self._normalized_entry(snapshot.values.get(session_key, {}))
+        model = resolved_preference["model"]
+        if model and snapshot.router.get_model_provider(model):
+            resolved_preference["model"] = snapshot.router.resolve_model_name(model, allow_unknown_model=False)
         return resolved_preference
 
     @synchronized
@@ -196,13 +191,7 @@ class SessionPreferenceStore:
         """更新当前会话的模型配置并持久化。"""
 
         session_key = self.resolve_session_key(stream_id, user_id, group_id, platform)
-        current_value = self.get_preference(stream_id, user_id, group_id, platform)
-        next_value = {
-            "model": current_value["model"],
-            "openai_compatibility_mode": current_value["openai_compatibility_mode"],
-            "novelai_mode": current_value["novelai_mode"],
-            "novelai_artist_tags": current_value["novelai_artist_tags"],
-        }
+        next_value = self.get_preference(stream_id, user_id, group_id, platform)
         if model is not None:
             next_value["model"] = self.router.resolve_model_name(model, allow_unknown_model=False) if model.strip() else ""
         if openai_compatibility_mode is not None:
@@ -215,7 +204,8 @@ class SessionPreferenceStore:
             next_value["novelai_mode"] = normalized_novelai_mode if normalized_novelai_mode in NOVELAI_MODES else ""
         if novelai_artist_tags is not None:
             next_value["novelai_artist_tags"] = novelai_artist_tags.strip()
-        updated = deepcopy(self.preferences)
+        # _save_values 会为每条记录创建新字典，只需复制顶层映射。
+        updated = self.preferences.copy()
         updated[session_key] = next_value
         self._save_values(updated)
         return dict(self.preferences[session_key])

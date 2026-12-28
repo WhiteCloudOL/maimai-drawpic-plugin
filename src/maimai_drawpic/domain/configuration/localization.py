@@ -232,8 +232,8 @@ _FIELD_LABELS: Dict[str, Tuple[str, str, str]] = {
     "kling_aspect_ratio": ("Kling Aspect Ratio", "Kling アスペクト比", "Kling 화면 비율"),
     "kling_extra_parameters": ("Kling Extra Parameters", "Kling 追加パラメータ", "Kling 추가 매개변수"),
     "kling_resolution": ("Kling Resolution", "Kling 解像度", "Kling 해상도"),
-    "kling_result_type": ("Kling Omni Result Mode", "Kling Omni 結果モード", "Kling Omni 결과 모드"),
-    "kling_series_amount": ("Kling Omni Series Count", "Kling Omni シリーズ枚数", "Kling Omni 시리즈 수"),
+    "kling_result_type": ("Kling Result Mode", "Kling 結果モード", "Kling 결과 모드"),
+    "kling_series_amount": ("Kling Series Count", "Kling シリーズ枚数", "Kling 시리즈 수"),
     "layer_decomposition": ("Layer Decomposition", "レイヤー分解", "레이어 분해"),
     "max_images": ("Maximum Images", "最大画像数", "최대 이미지 수"),
     "model_endpoint_overrides": (
@@ -279,9 +279,9 @@ _FIELD_LABELS: Dict[str, Tuple[str, str, str]] = {
     "prompt_review_prompt": ("Prompt Review Template", "プロンプト審査テンプレート", "프롬프트 검토 템플릿"),
     "quality": ("Quality", "品質", "품질"),
     "quality_toggle": ("Quality Enhancement", "品質強化", "품질 향상"),
-    "qwen_enable_thinking": ("Qwen 3.0 Thinking Mode", "Qwen 3.0 思考モード", "Qwen 3.0 사고 모드"),
+    "qwen_enable_thinking": ("Qwen 2.1 / 3.0 Thinking Mode", "Qwen 2.1 / 3.0 思考モード", "Qwen 2.1 / 3.0 사고 모드"),
     "qwen_extra_parameters": ("Qwen Extra Parameters", "Qwen 追加パラメータ", "Qwen 추가 매개변수"),
-    "qwen_prompt_extend_mode": ("Qwen 3.0 Expansion Mode", "Qwen 3.0 拡張モード", "Qwen 3.0 확장 모드"),
+    "qwen_prompt_extend_mode": ("Qwen 2.1 / 3.0 Expansion Mode", "Qwen 2.1 / 3.0 拡張モード", "Qwen 2.1 / 3.0 확장 모드"),
     "request_timeout_seconds": ("Image Request Timeout", "画像リクエストのタイムアウト", "이미지 요청 시간 제한"),
     "response_format": ("Response Format", "応答形式", "응답 형식"),
     "review_prompt": ("Review Prompt", "審査プロンプト", "검토 프롬프트"),
@@ -512,9 +512,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "기본값은 60초이며 30~300초로 설정할 수 있습니다. 텍스트 분류에도 적용됩니다.",
     ),
     "ReferenceConfig.material_vision_attempts": (
-        "Default: 3 attempts, including the first. Allowed range: 1–4. A mismatch moves on to the next image.",
-        "既定値は初回を含めて3回、設定範囲は1～4回です。一致しなければ次の画像を確認します。",
-        "기본값은 첫 시도를 포함해 총 3회이며 1~4회로 설정할 수 있습니다. 일치하지 않으면 다음 이미지를 확인합니다.",
+        "Up to three attempts per batch by default, including the first. Choose 1–4. A mismatch skips the batch.",
+        "候補ごとに初回を含めて既定で最大3回、1～4回まで設定できます。不一致の場合は次の候補に進みます。",
+        "후보 묶음별로 첫 시도를 포함해 기본 최대 3회이며 1~4회로 설정할 수 있습니다. 불일치하면 다음 후보로 넘어갑니다.",
     ),
     "ReferenceConfig.material_preparation_timeout_seconds": (
         "Default: 90 seconds. Range: 30–600 seconds, including search, downloads, and recognition.",
@@ -527,9 +527,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "MaiBot은 호스트의 검색 서비스를 사용하고 DeepSeek은 별도 API 키를 사용합니다.",
     ),
     "ReferenceConfig.deepseek_api_key": (
-        "Leave empty to keep the saved key. Search API returns web pages; candidate images are extracted from them.",
-        "空欄では保存済みキーを保持します。Search APIのウェブ結果から候補画像を抽出します。",
-        "비워 두면 저장된 키를 유지합니다. Search API가 반환한 웹 페이지에서 후보 이미지를 추출합니다.",
+        "Leave blank to keep the saved key. DeepSeek searches for images by keyword.",
+        "空欄で保存済みのキーを保持します。DeepSeek はキーワードで画像を検索します。",
+        "비워 두면 저장한 키를 유지합니다. DeepSeek은 키워드로 이미지를 검색합니다.",
     ),
     "ReferenceConfig.allow_chat_material_search": (
         "Read prior images only for clear follow-up edits or regeneration requests.",
@@ -552,9 +552,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "자신의 참조 이미지를 사용할 때 추가됩니다. 유지할 캐릭터 특징과 구도를 지정하세요. 비워 두면 이 프롬프트를 생략합니다.",
     ),
     "StylePresetConfig.tags": (
-        "Keywords for automatic selection, such as watercolor. More matching tags take priority; ties follow list order. With no match, use the default preset. Explicit preset choices ignore tags.",
-        "水彩など、自動選択に使うキーワードです。一致数が多い項目を優先し、同数ならリスト順、一致なしなら既定項目を使います。手動選択はタグに依存しません。",
-        "수채화 같은 자동 선택 키워드입니다. 일치 태그가 많은 항목을 우선하고 동점이면 목록 순서, 일치하지 않으면 기본 프리셋을 사용합니다. 직접 선택은 태그와 무관합니다.",
+        "Automatic selection prefers more matching tags, then more specific matches, then list order. If none match, the default is used.",
+        "自動選択では一致するタグ数、次に一致した語句の長さ、最後に一覧の順で選びます。一致しなければ既定値を使います。",
+        "자동 선택 시 일치하는 태그 수, 일치한 표현의 길이, 목록 순으로 선택합니다. 일치하는 태그가 없으면 기본값을 사용합니다.",
     ),
     "StylePresetConfig.description": (
         "Describe the look and suitable scenes to help users and the chat model choose a style. Web automatic selection uses tags.",
@@ -632,11 +632,6 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "Off by default. After successful delivery, let a visual Planner view generated images; a text Planner uses image descriptions. May increase visual context and background recognition costs. Tasks without chat delivery and command reply cards are unaffected.",
         "既定は無効です。送信成功後、視覚 Planner は生成画像を参照でき、テキスト Planner は画像説明を使用します。視覚コンテキストとバックグラウンド画像認識のコストが増える場合があります。会話に送信しないタスクとコマンド応答カードには適用しません。",
         "기본적으로 꺼져 있습니다. 전송 성공 후 시각 Planner는 생성 이미지를 볼 수 있고 텍스트 Planner는 이미지 설명을 사용합니다. 시각 컨텍스트 및 백그라운드 이미지 인식 비용이 늘어날 수 있습니다. 대화로 전송하지 않는 작업과 명령 응답 카드에는 적용하지 않습니다.",
-    ),
-    "StyleConfig.default_style": (
-        "Automatically applied when AI tools, ordinary drawing commands, the workspace or plugin APIs omit a style. Select an enabled preset. Leave blank to disable automatic styling; explicitly choose no style to skip it for one request.",
-        "AI ツール、通常の描画コマンド、ワークスペース、プラグイン API でスタイル未指定の場合に自動適用します。有効なプリセットを選択してください。空欄は自動適用なしで、明示的にスタイルなしを選べば今回だけ省略できます。",
-        "AI 도구, 일반 그리기 명령, 작업 공간, 플러그인 API가 스타일을 생략하면 자동 적용합니다. 활성 프리셋을 선택하세요. 비워 두면 자동 적용하지 않으며 명시적으로 스타일 없음을 선택하면 이번 요청에서 건너뜁니다.",
     ),
     "negative_prompt_enabled": (
         "When disabled, ignore negative prompts from AI tools, commands, the workspace and APIs, including this instance's defaults. Style presets keep their own positive and negative content.",
@@ -739,9 +734,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "2.1 / 2.5의 단계별 크기에 사용하는 비율입니다. 픽셀 크기를 사용하는 2.0에는 전송하지 않습니다.",
     ),
     "AgnesModelConfig.response_format": (
-        "Automatically uses the nested parameters required by Agnes.",
-        "Agnes が要求するネストされたパラメーターを自動的に使用します。",
-        "Agnes에서 요구하는 중첩 매개변수 형식을 자동으로 사용합니다.",
+        "Return image data directly or use a temporary download link.",
+        "画像データまたは一時ダウンロードリンクを返します。",
+        "이미지 데이터 또는 임시 다운로드 링크를 반환합니다.",
     ),
     "AgnesModelConfig.extra_parameters": (
         "Add provider extensions only when needed; extra_body must be a JSON object.",
@@ -809,9 +804,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "1K / 2K / 4K. Gemini 3.1 Flash는 512도 지원합니다. 대문자 K를 사용하며 비워 두면 모델 기본값을 사용합니다.",
     ),
     "SiliconFlowModelConfig.cfg": (
-        "Qwen Image only; 0 omits the parameter. A common value is 4. Kolors uses guidance_scale instead.",
-        "Qwen Image のみ使用します。0 は送信しません。一般的な値は 4 です。Kolors は guidance_scale を使用します。",
-        "Qwen Image 전용입니다. 0이면 전송하지 않습니다. 일반적인 값은 4입니다. Kolors는 guidance_scale을 사용합니다.",
+        "Only for older Qwen Image models. Set to 0 to omit.",
+        "旧 Qwen Image モデル専用です。0 を指定すると送信しません。",
+        "이전 Qwen Image 모델에만 적용됩니다. 0이면 전송하지 않습니다.",
     ),
     "AliyunModelConfig.models": (
         "Defaults to qwen-image-3.0-pro and qwen-image-3.0. Add other models as needed.",
@@ -824,9 +819,24 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "비워 두면 모델 기본값을 사용합니다. GLM-Image는 hd, CogView는 hd 또는 standard를 지원합니다.",
     ),
     "VolcengineModelConfig.output_format": (
-        "Enter png or jpeg, or leave blank for the model default. Supported by Seedream 5.0 models only.",
-        "png または jpeg を入力します。空欄はモデルの既定値を使用します。Seedream 5.0 系列のみ対応します。",
-        "png 또는 jpeg를 입력합니다. 비워 두면 모델 기본값을 사용합니다. Seedream 5.0 계열만 지원합니다.",
+        "Seedream 5.5 and 5.0 support png and jpeg. Leave blank for the default.",
+        "Seedream 5.5 と 5.0 は png と jpeg に対応します。空欄で既定値を使用します。",
+        "Seedream 5.5와 5.0은 png와 jpeg를 지원합니다. 비워 두면 기본값을 사용합니다.",
+    ),
+    "SiliconFlowModelConfig.guidance_scale": (
+        "Only for legacy Kolors. Set to 0 to omit.",
+        "旧 Kolors 専用です。0 を指定すると送信しません。",
+        "이전 Kolors에만 적용됩니다. 0이면 전송하지 않습니다.",
+    ),
+    "AliyunModelConfig.kling_resolution": (
+        "Auto uses 1k on V3 and 2k on V4. V3 Omni and V4 also support 4k.",
+        "auto では V3 は 1k、V4 は 2k を使います。V3 Omni と V4 は 4k にも対応します。",
+        "auto는 V3에서 1k, V4에서 2k를 사용합니다. V3 Omni와 V4는 4k도 지원합니다.",
+    ),
+    "AliyunModelConfig.kling_series_amount": (
+        "Series mode accepts 2–9 images on V3 Omni and 2–10 on V4.",
+        "シリーズ出力では V3 Omni は2～9枚、V4 は2～10枚に対応します。",
+        "시리즈 모드에서는 V3 Omni가 2~9장, V4가 2~10장을 지원합니다.",
     ),
     "VolcengineModelConfig.optimize_prompt_mode": (
         "Enter standard or fast; leave blank to omit. fast is supported by Seedream 5.0 pro and 4.0 only.",
@@ -834,12 +844,9 @@ _FIELD_HINT_OVERRIDES: Dict[str, Tuple[str, str, str]] = {
         "standard 또는 fast를 입력합니다. 비워 두면 전송하지 않습니다. fast는 Seedream 5.0 pro와 4.0만 지원합니다.",
     ),
     "VolcengineModelConfig.background": (
-        "Enter opaque or transparent; leave blank to omit. Seedream 5.0 pro/flash edits only. "
-        "transparent requires one transparent source image and non-JPEG output.",
-        "opaque または transparent を入力します。空欄は送信しません。Seedream 5.0 pro/flash の画像変換のみ対応します。"
-        "transparent は透過した元画像 1 枚が必要で、JPEG 出力は使用できません。",
-        "opaque 또는 transparent를 입력합니다. 비워 두면 전송하지 않습니다. Seedream 5.0 pro/flash 이미지 변환만 지원합니다. "
-        "transparent는 투명 원본 이미지 한 장이 필요하며 JPEG 출력은 사용할 수 없습니다.",
+        "Choose opaque or transparent. Seedream 5.5 also supports auto. For 5.0, transparent edits require one PNG with alpha. Leave blank when separating layers.",
+        "opaque または transparent を選びます。5.5 は auto にも対応します。5.0 の透過編集にはアルファ付き PNG が1枚必要です。レイヤー分解時は空欄にします。",
+        "opaque 또는 transparent를 선택합니다. 5.5는 auto도 지원합니다. 5.0 투명 편집에는 알파 채널 PNG 한 장이 필요합니다. 레이어 분리 시 비워 두세요.",
     ),
 }
 
@@ -853,7 +860,11 @@ _FIELD_LABEL_OVERRIDES.update({
 })
 
 _FIELD_HINT_OVERRIDES.update({
-    "StyleConfig.default_style": ("Default for text-to-image. Image editing requires its preset switch and per-preset compatibility. Select none to skip.", "文生図の既定項目です。画像編集には総スイッチと各項目の互換設定が必要です。未使用を選択すると適用しません。", "텍스트 이미지의 기본값입니다. 이미지 편집에는 전체 스위치와 항목별 호환 설정이 필요합니다. 사용 안 함으로 건너뜁니다."),
+    "StyleConfig.default_style": (
+        "Used when no style matches. For image editing, enable presets and allow this preset for edits.",
+        "一致するスタイルがない場合に使います。画像編集ではプリセットを有効にし、この項目の編集時の適用も許可してください。",
+        "일치하는 스타일이 없을 때 사용합니다. 이미지 편집용 프리셋을 켜고 이 프리셋도 편집에 적용하도록 설정하세요.",
+    ),
     "StyleConfig.presets": ("Both types share text templates. Image-edit presets may bind images and uses; text-to-image presets contain text only. Platform modes and session models stay unchanged.", "両種類で文字テンプレートを共有します。画像編集には画像と用途を紐付けられ、文生図は文字のみです。プラットフォームモードや会話モデルは変えません。", "두 유형은 텍스트 템플릿을 공유합니다. 이미지 편집에는 이미지와 용도를 연결할 수 있으며 텍스트 이미지에는 텍스트만 저장합니다. 플랫폼 모드와 대화 모델은 바꾸지 않습니다."),
 })
 
