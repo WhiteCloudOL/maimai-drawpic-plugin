@@ -388,7 +388,8 @@ class DrawTaskStore:
         if stream_id is None or latest is not None and latest.stream_id == stream_id:
             return latest
         return max(
-            (task for task in self._tasks.copy().values() if task.session_key == key and task.stream_id == stream_id),
+            (task for task in reversed(self._tasks.copy().values())
+             if task.session_key == key and task.stream_id == stream_id),
             key=lambda task: task.created_at, default=None,
         )
 
@@ -622,18 +623,19 @@ class DrawTaskStore:
 
         if len(self._tasks) > self.MAX_TASK_RECORDS:
             newest_tasks = sorted(
-                reversed(list(self._tasks.values())),
+                reversed(self._tasks.values()),
                 key=lambda record: (record.persistence_pending or record.status in {"pending", "running"}, record.created_at),
                 reverse=True,
             )[: self.MAX_TASK_RECORDS]
-            retained = {record.task_id: record for record in newest_tasks}
-            self._settle_before_removal(self._tasks.keys() - retained.keys())
-            self._tasks = retained
+            # 仅按状态和时间选择保留项，写回仍保持提交顺序，供时间戳相同时判定先后。
+            retained = {record.task_id for record in newest_tasks}
+            self._settle_before_removal(self._tasks.keys() - retained)
+            self._tasks = {key: task for key, task in self._tasks.items() if key in retained}
 
         latest_by_session: dict[str, DrawTaskRecord] = {}
         for record in self._tasks.values():
             current = latest_by_session.get(record.session_key)
-            if current is None or record.created_at > current.created_at:
+            if current is None or record.created_at >= current.created_at:
                 latest_by_session[record.session_key] = record
         self._latest_task_id_by_session = {
             session_key: record.task_id for session_key, record in latest_by_session.items()

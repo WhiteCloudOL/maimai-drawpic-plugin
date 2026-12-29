@@ -361,7 +361,9 @@ class WorkspaceTaskService:
             raise ValueError("搜索内容应为不超过 200 个字符的文本")
         await run_owned_thread(self.task_store.retry_pending_terminal)
         records = await asyncio.to_thread(self.task_store.summaries)
-        records.sort(key=lambda item: item["created_at"], reverse=True)
+        # 时间相同的任务按提交顺序倒排，与聊天查询的最近任务一致。
+        records.sort(key=lambda item: item["created_at"])
+        records.reverse()
         counts = dict.fromkeys(statuses, 0)
         for item in records:
             item["status"] = public_status(item["status"], item["error"])

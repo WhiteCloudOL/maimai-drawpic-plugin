@@ -100,6 +100,37 @@ def test_deletion_uses_filtered_snapshot_and_removes_originals_indexes_and_previ
     asyncio.run(run())
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", [4, 3])
+async def test_equal_creation_times_keep_submission_order_across_pruning_and_reload(make_plugin, limit):
+    plugin = make_plugin()
+    await plugin.on_load()
+    try:
+        tasks = plugin._workspace().tasks
+        store = tasks.task_store
+        ids = [create(tasks, f"same-time-{i}") for i in range(4)]
+        # 模拟系统时钟在连续提交之间没有前进，最后一条来自另一条聊天流。
+        data = json.loads(store.path.read_text(encoding="utf-8"))
+        for row in data["tasks"].values():
+            row["created_at"] = "2026-01-01T00:00:00"
+        data["tasks"][ids[-1]]["stream_id"] = "other"
+        store.path.write_text(json.dumps(data), encoding="utf-8")
+        store.MAX_TASK_RECORDS = limit
+        store.load()
+        expected = list(reversed(ids[-limit:]))
+        assert store.retained_task_ids() == set(expected)
+        assert store.get_latest_task("test-session").task_id == ids[-1]
+        assert store.get_latest_task("test-session", stream_id="").task_id == ids[-2]
+        for listing in (await plugin.workspace_tasks(), await plugin.drawpic_tasks()):
+            assert [row["task_id"] for row in listing["items"]] == expected
+        await plugin.workspace_tasks_delete(json.dumps([ids[-1]]))
+        store.load()
+        assert store.get_latest_task("test-session").task_id == ids[-2]
+        assert [row["task_id"] for row in (await plugin.workspace_tasks())["items"]] == expected[1:]
+    finally:
+        await plugin.on_unload()
+
+
 def test_bad_selection_and_write_failure_leave_all_records_and_files(make_plugin, monkeypatch):
     async def run():
         plugin = make_plugin()
